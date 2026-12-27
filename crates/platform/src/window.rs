@@ -2375,6 +2375,12 @@ impl ApplicationHandler<ShellEvent> for Shell {
                 }
             }
 
+            WindowEvent::PinchGesture { delta, .. } => {
+                if let Some(e) = self.input.pinch(delta) {
+                    self.input(e);
+                }
+            }
+
             WindowEvent::KeyboardInput { event, .. } => {
                 let e = self.input.keyboard_input(&event);
                 self.input(e);

@@ -91,5 +91,5 @@ mod host;
 #[cfg(test)]
 mod tests;
 
-pub use component::{component, ComponentBox, ComponentProps};
+pub use component::{component, component_with, ComponentBox, ComponentProps};
 pub use host::{app, current_tasks, AppRuntime, BuildCtx, Env, FrameReport, ScaleFactor};

@@ -66,8 +66,8 @@ pub use primitives::{
     ConstrainProps, Decorated, FixedProps, ItemProps, LayoutProps, MeasuredProps, PadProps,
     ViewportProps,
 };
-pub(crate) use utility::with_theme_signal;
 pub use utility::{active_theme, container, div, with_theme, Margined, Padded, TextStyled};
+pub(crate) use utility::{pinned_theme, with_theme_signal};
 
 /// Describes one node: how to create it, and how to update an existing one.
 ///
@@ -138,6 +138,8 @@ pub struct View {
     type_id: TypeId,
     props: Box<dyn ViewNode>,
     children: Vec<View>,
+    /// The children are not known here and stay as they are in the tree.
+    kept: bool,
 }
 
 impl View {
@@ -149,7 +151,14 @@ impl View {
             type_id: TypeId::of::<V>(),
             props: Box::new(props),
             children: Vec::new(),
+            kept: false,
         }
+    }
+
+    /// Leave whatever is below this node in the tree as it is.
+    pub(crate) fn kept(mut self) -> Self {
+        self.kept = true;
+        self
     }
 
     /// This view's identity key among its siblings.
@@ -269,6 +278,7 @@ impl<V: ViewNode> From<Builder<V>> for View {
             type_id: TypeId::of::<V>(),
             props: Box::new(b.props),
             children: b.children,
+            kept: false,
         }
     }
 }

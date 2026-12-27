@@ -107,6 +107,19 @@ pub struct TextBox {
     /// "only the width it was shaped at" — centred, right-to-left, or genuinely
     /// wrapped text.
     minimum_width: Option<f32>,
+    /// What is drawn instead of `runs` where the line does not fit: the limit
+    /// it was cut for, and the glyphs with an ellipsis at the end.
+    cut: Option<(f32, Vec<GlyphRun>)>,
+    /// What a cut line ends with; `None` for text that may wrap.
+    ellipsis: Option<Ellipsis>,
+}
+
+/// The "…" at the left edge, ready to be moved to its place.
+struct Ellipsis {
+    run: GlyphRun,
+    width: f32,
+    /// The line reads from right to left.
+    rtl: bool,
 }
 
 impl TextBox {
@@ -125,6 +138,8 @@ impl TextBox {
             shaped_width: f32::NAN,
             shaped_scale: f32::NAN,
             minimum_width: None,
+            cut: None,
+            ellipsis: None,
         };
         node.shape(node.start_limit(), 1.0);
         node
@@ -184,7 +199,8 @@ impl TextBox {
         let color = self.color;
         let mark_color = self.mark_color;
         let mark = self.mark_range();
-        let (runs, size, minimum_width) = self.fonts.with(|engine| {
+        let one_line = self.is_one_line();
+        let (runs, size, minimum_width, ellipsis) = self.fonts.with(|engine| {
             // `TextConstraints::width(INFINITY)` = unbounded, so a single path
             // serves both a one-line label and a column of paragraph text.
             // Marks change colors only, never the shape, so the two paths
@@ -196,22 +212,102 @@ impl TextBox {
             };
             let size = layout.measure().content_size;
             let minimum = layout.minimum_valid_width();
-            // The color table: metadata 0 = the text color, metadata 1 = the
-            // mark color (see `mark_range`).
-            let runs = engine.zoomed(zoom, |engine| {
-                if mark.is_empty() {
+            let end = one_line.then(|| engine.ellipsis(style));
+            let rtl = one_line && layout.lines().first().is_some_and(|l| l.rtl);
+            engine.zoomed(zoom, |engine| {
+                // The color table: metadata 0 = the text color, metadata 1 =
+                // the mark color (see `mark_range`).
+                let runs = if mark.is_empty() {
                     vec![engine.rasterize(&layout, Point::ZERO, color)]
                 } else {
                     engine.rasterize_runs(&layout, Point::ZERO, &[color, mark_color])
-                }
-            });
-            (runs, size, minimum)
+                };
+                let end = end.map(|end| Ellipsis {
+                    run: engine.rasterize(&end, Point::ZERO, color),
+                    width: end.measure().content_size.width,
+                    rtl,
+                });
+                (runs, size, minimum, end)
+            })
         });
         self.runs = runs;
         self.size = size;
         self.minimum_width = minimum_width;
+        self.ellipsis = ellipsis;
         self.shaped_width = width_limit;
         self.shaped_scale = scale;
+        self.cut = None;
+    }
+
+    /// True for the only shape that is cut short: one line that never wraps.
+    fn is_one_line(&self) -> bool {
+        self.style.wrap == TextWrap::None && self.style.max_lines == Some(1)
+    }
+
+    /// End the line with an ellipsis where it is wider than `limit`.
+    ///
+    /// Only the picture changes, by leaving out glyphs: nothing is shaped, so
+    /// resizing a window stays as cheap as it was. The size stays that of the
+    /// whole text, so a row shares out its room as before, and a screen reader
+    /// reads all of it.
+    fn fit(&mut self, limit: f32) {
+        // Layout rounds to whole points; that alone must not cut anything.
+        if self.size.width <= limit + 1.0 {
+            self.cut = None;
+            return;
+        }
+        let Some(end) = &self.ellipsis else { return };
+        if self.cut.as_ref().is_some_and(|(at, _)| *at == limit) {
+            return;
+        }
+        let room = limit - end.width;
+        let glyphs = || self.runs.iter().flat_map(|r| &r.glyphs);
+        let right = glyphs().map(|g| g.bounds.max_x()).fold(0.0, f32::max);
+        // The beginning of a line is its right end in a script that is read
+        // from there, and it is what has to stay in sight.
+        let (shift, from, to) = if end.rtl {
+            (limit - right, right - room, f32::INFINITY)
+        } else {
+            (0.0, f32::NEG_INFINITY, room)
+        };
+        let mut runs = Vec::with_capacity(self.runs.len() + 1);
+        let mut edge = if end.rtl { limit } else { 0.0_f32 };
+        for run in &self.runs {
+            let mut kept = run.clone();
+            kept.glyphs
+                .retain(|g| g.bounds.min_x() >= from && g.bounds.max_x() <= to);
+            for g in &mut kept.glyphs {
+                g.bounds.origin.x += shift;
+                edge = if end.rtl {
+                    edge.min(g.bounds.min_x())
+                } else {
+                    edge.max(g.bounds.max_x())
+                };
+            }
+            runs.push(kept);
+        }
+        if room >= 0.0 {
+            let mut dots = end.run.clone();
+            let x = if end.rtl { edge - end.width } else { edge };
+            for g in &mut dots.glyphs {
+                g.bounds.origin.x += x;
+            }
+            match runs.last_mut() {
+                Some(last) if last.color == dots.color => last.glyphs.extend(dots.glyphs),
+                _ => runs.push(dots),
+            }
+        }
+        self.cut = Some((limit, runs));
+    }
+
+    /// What is on screen.
+    fn drawn(&self) -> &[GlyphRun] {
+        self.cut.as_ref().map_or(&self.runs, |(_, runs)| runs)
+    }
+
+    /// True when the end of the text is replaced by an ellipsis.
+    pub fn is_shortened(&self) -> bool {
+        self.cut.is_some()
     }
 
     /// Make sure the shaping result is still valid for this width limit and DPI.
@@ -262,7 +358,7 @@ impl TextBox {
 
     /// How many glyphs will be drawn.
     pub fn glyph_count(&self) -> usize {
-        self.runs.iter().map(|r| r.len()).sum()
+        self.drawn().iter().map(|r| r.len()).sum()
     }
 
     /// The glyph runs currently in hand, one per color in draw order.
@@ -270,7 +366,7 @@ impl TextBox {
     /// A text without marks is one run; marked text is several. Exposed for
     /// tests and for widgets that need to inspect (not redraw) what they drew.
     pub fn glyph_runs(&self) -> &[GlyphRun] {
-        &self.runs
+        self.drawn()
     }
 }
 
@@ -298,11 +394,12 @@ impl RenderNode for TextBox {
             None => constraints.max_width,
         };
         self.ensure_shape(limit, ctx.scale());
+        self.fit(limit);
         constraints.constrain(self.size)
     }
 
     fn paint(&self, ctx: &mut PaintCtx<'_>) {
-        for run in &self.runs {
+        for run in self.drawn() {
             if run.is_empty() {
                 continue;
             }
@@ -544,6 +641,7 @@ impl Text {
     }
 
     /// Force a single line (no wrapping) — the shape labels and buttons use.
+    /// Where there is no room for all of it, it ends with an ellipsis.
     pub fn single_line(self) -> Self {
         self.map(move |p| {
             p.style.wrap = TextWrap::None;
@@ -1135,11 +1233,14 @@ mod tests {
         let c = glyph_run(&scene(&mut tree));
 
         assert_eq!(a.len(), b.len());
-        assert_eq!(a.len(), c.len());
+        assert!(c.len() < a.len(), "the end makes room for an ellipsis");
         for (i, (x, y)) in a.glyphs.iter().zip(b.glyphs.iter()).enumerate() {
             assert_eq!(x.bounds, y.bounds, "glyph {i} shifted");
         }
-        for (i, (x, y)) in a.glyphs.iter().zip(c.glyphs.iter()).enumerate() {
+        let last = c.glyphs.last().expect("the ellipsis");
+        assert!(last.bounds.max_x() <= 40.0);
+        let kept = &c.glyphs[..c.len() - 1];
+        for (i, (x, y)) in a.glyphs.iter().zip(kept).enumerate() {
             assert_eq!(x.bounds, y.bounds, "glyph {i} shifted when clipped");
         }
     }

@@ -47,9 +47,9 @@
 use std::time::{Duration, Instant};
 
 use silka_core::input::{
-    Buttons, CursorIcon, Event, ImeEvent, KeyCode, KeyEvent, KeyState, Modifiers, NamedKey,
-    PointerButton, PointerEvent, PointerId, PointerKind, PointerPhase, ScrollDelta, ScrollEvent,
-    ScrollPhase,
+    Buttons, CursorIcon, Event, ImeEvent, KeyCode, KeyEvent, KeyState, MagnifyEvent, Modifiers,
+    NamedKey, PointerButton, PointerEvent, PointerId, PointerKind, PointerPhase, ScrollDelta,
+    ScrollEvent, ScrollPhase,
 };
 use silka_paint::{Point, Rect};
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
@@ -539,6 +539,20 @@ impl WinitInput {
             modifiers: self.modifiers,
             time: self.now(),
         }))
+    }
+
+    /// `WindowEvent::PinchGesture`. The last step of a gesture can come without
+    /// a number; there is nothing to do for it.
+    pub fn pinch(&mut self, delta: f64) -> Option<Event> {
+        let position = self.position?;
+        (delta.is_finite() && delta != 0.0).then(|| {
+            Event::Magnify(MagnifyEvent {
+                position,
+                delta: delta as f32,
+                modifiers: self.modifiers,
+                time: self.now(),
+            })
+        })
     }
 
     /// `WindowEvent::KeyboardInput`.

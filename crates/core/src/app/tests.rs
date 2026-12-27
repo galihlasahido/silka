@@ -1163,3 +1163,66 @@ fn a_theme_change_rebuilds_the_components_that_only_named_a_token() {
     let surface = dark.color_of(ColorToken::Surface);
     assert!(quads(ui.scene()).iter().any(|q| q.background == surface));
 }
+
+/// Two parts in a column, the second one built only when it has to be.
+#[test]
+fn a_component_with_inputs_is_built_only_when_something_in_it_changed() {
+    use crate::app::component_with;
+
+    let built = Rc::new(RefCell::new(Vec::new()));
+    let signals: Rc<RefCell<Vec<Signal<i32>>>> = Rc::default();
+    let (log, give) = (built.clone(), signals.clone());
+    let mut ui = app(move |_cx| {
+        let around = use_signal(|| 0);
+        let input = use_signal(|| 0);
+        let nested = use_signal(|| 0);
+        *give.borrow_mut() = vec![around, input, nested];
+        let log = log.clone();
+        let kept = component_with("kept", input.get(), move |_| {
+            log.borrow_mut().push("kept");
+            let log = log.clone();
+            column([component("inner", move |_| {
+                log.borrow_mut().push("inner");
+                fixed(10.0 + nested.get() as f32, 10.0).into()
+            })])
+            .into()
+        });
+        // The second value moves it to another place in the tree.
+        if around.get() == 2 {
+            column([View::from(fixed(5.0, 5.0)), column([kept]).into()]).into()
+        } else {
+            column([View::from(fixed(5.0, around.get() as f32)), kept]).into()
+        }
+    })
+    .sized(200.0, 200.0);
+    ui.frame();
+    let take = || std::mem::take(&mut *built.borrow_mut());
+    let set = |i: usize, to: i32| signals.borrow()[i].set(to);
+    let nodes = ui.tree().len();
+    assert_eq!(take(), ["kept", "inner"]);
+
+    set(0, 1);
+    assert_eq!(ui.frame().rebuilt, 1);
+    assert!(take().is_empty(), "nothing in it changed");
+    assert_eq!(ui.tree().len(), nodes, "and it is still there");
+
+    set(2, 1);
+    ui.frame();
+    assert_eq!(take(), ["inner"], "alone, as ever");
+
+    // Together with the one around it: the change inside must not be lost.
+    set(0, 0);
+    set(2, 2);
+    ui.frame();
+    assert_eq!(take(), ["kept", "inner"]);
+
+    set(1, 1);
+    ui.frame();
+    assert_eq!(take(), ["kept", "inner"]);
+
+    set(0, 2);
+    ui.frame();
+    assert_eq!(take(), ["kept", "inner"], "a new place has to be filled");
+    assert_eq!(ui.tree().len(), nodes + 1);
+    assert!(ui.is_idle());
+}

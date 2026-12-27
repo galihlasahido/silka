@@ -54,6 +54,20 @@
 //! | surface | the surface's top-left corner | points, as seen |
 //! | content | the same corner | points before zoom, the unit of layout |
 //!
+//! ## Large pages
+//!
+//! What changes with every movement of the pointer should not make the page be
+//! built again. Give it to [`DesignSurface::marks`] instead of
+//! [`DesignSurface::selection`] and its neighbours: the closure is a component of
+//! its own, so signals read in it rebuild only the marks.
+//!
+//! ## Screen readers
+//!
+//! The content is read out with everything it says about itself. Each named view
+//! can be activated, which reports a click on it, and nothing else can. A named
+//! view that only arranges others gets its words from
+//! [`DesignSurface::describe`].
+//!
 //! ## Zoom
 //!
 //! [`DesignSurface::zoom`] shows the content larger or smaller. The surface then
@@ -72,8 +86,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use silka_core::access::{AccessActions, AccessNode, AccessRole};
+use silka_core::access::{
+    AccessAction, AccessActionRequest, AccessActions, AccessNode, AccessRole,
+};
 use silka_core::animation::{Spring, SpringValue, Tick};
+use silka_core::app::component;
 use silka_core::input::{
     CursorIcon, DragPhase, Event, EventCtx, FocusEvent, FocusPolicy, HitBehavior, KeyEvent,
     Modifiers, NamedKey, PointerButton, PointerEvent, PointerPhase,
@@ -103,12 +120,19 @@ const HANDLE: f32 = 8.0;
 /// How far around the centre of a handle a press still takes it.
 const HANDLE_REACH: f32 = 8.0;
 
+/// How far from an edge a press still takes the edge itself.
+const EDGE_REACH: f32 = 4.0;
+
 /// Below this length an edge has no handle in its middle: it would cover the
 /// ones at the corners.
 const MIDDLE_HANDLE_MIN: f32 = 32.0;
 
 /// How far inside its edge a container leaves a drop to the one around it.
 const EDGE: f32 = 6.0;
+
+/// How much of a small view its own name may cover before that counts as hiding
+/// it.
+const NAME_COVERS: f32 = 0.4;
 
 /// The thickness of the insertion line.
 const LINE: f32 = 3.0;
@@ -152,7 +176,8 @@ impl Snapshot {
             zoom,
             rtl,
         };
-        for child in tree.children(surface) {
+        // The second child is the marks.
+        if let Some(child) = tree.children(surface).first() {
             s.collect(tree, surface, *child, None, None, None);
         }
         s
@@ -173,8 +198,16 @@ impl Snapshot {
         {
             return;
         }
-        let rect = tree.rect_in(id, surface);
-        let shown = clip.map_or(rect, |c| rect.intersect(c).unwrap_or_default());
+        let clips = tree.render(id).is_some_and(|r| r.clips_children());
+        // Most nodes have no name and cut nothing off; where they are does not
+        // matter.
+        let (rect, shown) = if clips || !tree.tags(id).is_empty() {
+            let rect = tree.rect_in(id, surface);
+            let shown = clip.map_or(rect, |c| rect.intersect(c).unwrap_or_default());
+            (rect, shown)
+        } else {
+            (Rect::default(), Rect::default())
+        };
         let (mut parent, mut flow) = (parent, flow);
         for tag in tree.tags(id).iter().rev() {
             self.placed.push(Placed {
@@ -201,7 +234,6 @@ impl Snapshot {
                 self.placed[p].axis.get_or_insert(axis);
             }
         }
-        let clips = tree.render(id).is_some_and(|r| r.clips_children());
         for child in tree.children(id) {
             let clip = if clips { Some(shown) } else { clip };
             self.collect(tree, surface, *child, parent, flow, clip);
@@ -239,6 +271,17 @@ impl Snapshot {
     }
 
     fn axis(&self, container: usize, children: &[&Placed]) -> Axis {
+        // Seeing two side by side settles it for containers that are not a flex
+        // or a grid, such as columns of an application's own.
+        let beside = |pair: &[&Placed]| {
+            let (a, b) = (pair[0].rect, pair[1].rect);
+            let apart = b.min_x() >= a.max_x() - 0.5 || a.min_x() >= b.max_x() - 0.5;
+            let overlap = a.max_y().min(b.max_y()) - a.min_y().max(b.min_y());
+            apart && overlap > 0.5
+        };
+        if children.windows(2).any(beside) {
+            return Axis::Horizontal;
+        }
         children
             .iter()
             .find_map(|c| c.flow)
@@ -418,7 +461,15 @@ pub struct SurfaceHit {
 /// before the first one, and for tags that are not on the surface, there are
 /// none.
 #[derive(Clone, Default)]
-pub struct SurfaceHandle(Rc<RefCell<Snapshot>>);
+pub struct SurfaceHandle(Rc<Shared>);
+
+/// What the parts of a surface know about each other.
+#[derive(Default)]
+struct Shared {
+    snapshot: RefCell<Snapshot>,
+    /// The selection drawn last: its handles can be taken.
+    selection: RefCell<Vec<Selected>>,
+}
 
 impl SurfaceHandle {
     /// A handle not yet connected to a surface.
@@ -429,14 +480,22 @@ impl SurfaceHandle {
     /// The rectangle of `tag` in surface coordinates. When several views carry
     /// the tag, as in the rows of a list, that of the first.
     pub fn rect(&self, tag: impl Into<ViewTag>) -> Option<Rect> {
-        let s = self.0.borrow();
+        let s = self.0.snapshot.borrow();
         s.find(&tag.into()).map(|i| s.placed[i].rect)
+    }
+
+    /// The rectangles of all views that carry `tag`, in surface coordinates.
+    pub fn rects(&self, tag: impl Into<ViewTag>) -> Vec<Rect> {
+        let tag = tag.into();
+        let s = self.0.snapshot.borrow();
+        let same = s.placed.iter().filter(|p| p.tag == tag);
+        same.map(|p| p.rect).collect()
     }
 
     /// The rectangle of `tag` in window coordinates.
     pub fn window_rect(&self, tag: impl Into<ViewTag>) -> Option<Rect> {
         let r = self.rect(tag)?;
-        let s = self.0.borrow();
+        let s = self.0.snapshot.borrow();
         Some(Rect::new(
             s.origin.x + r.min_x() * s.outer,
             s.origin.y + r.min_y() * s.outer,
@@ -448,12 +507,12 @@ impl SurfaceHandle {
     /// The tagged views at a surface position, innermost first. Parts scrolled
     /// out of view do not count.
     pub fn hits(&self, position: Point) -> Vec<SurfaceHit> {
-        self.0.borrow().hits(position)
+        self.0.snapshot.borrow().hits(position)
     }
 
     /// The tagged views directly inside `tag`, in order.
     pub fn children(&self, tag: impl Into<ViewTag>) -> Vec<ViewTag> {
-        let s = self.0.borrow();
+        let s = self.0.snapshot.borrow();
         let Some(i) = s.find(&tag.into()) else {
             return Vec::new();
         };
@@ -463,14 +522,17 @@ impl SurfaceHandle {
     /// The direction in which `tag` arranges its children; a grid counts as
     /// horizontal. `None` for an unknown tag.
     pub fn axis(&self, tag: impl Into<ViewTag>) -> Option<Axis> {
-        let s = self.0.borrow();
+        let s = self.0.snapshot.borrow();
         let i = s.find(&tag.into())?;
         Some(s.axis(i, &s.children(i)))
     }
 
     /// Where in `container` something dropped at this surface position belongs.
     pub fn insertion(&self, container: impl Into<ViewTag>, position: Point) -> Option<Insertion> {
-        self.0.borrow().insertion(&container.into(), position)
+        self.0
+            .snapshot
+            .borrow()
+            .insertion(&container.into(), position)
     }
 
     /// Where something dropped at this surface position belongs: in the innermost
@@ -513,7 +575,7 @@ impl SurfaceHandle {
 
     /// A window position in surface coordinates.
     pub fn to_surface(&self, window: Point) -> Point {
-        let s = self.0.borrow();
+        let s = self.0.snapshot.borrow();
         let outer = if s.outer > 0.0 { s.outer } else { 1.0 };
         Point::new(
             (window.x - s.origin.x) / outer,
@@ -530,7 +592,11 @@ impl PartialEq for SurfaceHandle {
 
 impl core::fmt::Debug for SurfaceHandle {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "SurfaceHandle({} tags)", self.0.borrow().placed.len())
+        write!(
+            f,
+            "SurfaceHandle({} tags)",
+            self.0.snapshot.borrow().placed.len()
+        )
     }
 }
 
@@ -577,10 +643,52 @@ pub struct SurfacePointer {
     pub content: Point,
     /// The pointer in window coordinates, for placing a menu.
     pub window: Point,
+    /// What was pressed inside the innermost view, such as one header of a tab
+    /// bar. Only reported when a button goes down.
+    pub part: Option<SurfacePart>,
     /// True while the primary button is held.
     pub pressed: bool,
     /// The modifiers held.
     pub modifiers: Modifiers,
+}
+
+/// A part of a view, as a screen reader would name it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SurfacePart {
+    /// What it is.
+    pub role: AccessRole,
+    /// What it is called.
+    pub label: String,
+}
+
+/// The innermost thing with a name of its own at `at`, in the coordinates of
+/// `id`.
+fn part_at(tree: &RenderTree, id: NodeId, at: Point) -> Option<SurfacePart> {
+    let render = tree.render(id)?;
+    let inside = Rect::from_origin_size(Point::ZERO, tree.size(id)).contains(at);
+    if render.clips_children() && !inside {
+        return None;
+    }
+    let scale = render.child_scale();
+    let inner = Point::new(at.x / scale, at.y / scale);
+    let below = tree.children(id).iter().rev().find_map(|child| {
+        let offset = tree.offset(*child);
+        part_at(
+            tree,
+            *child,
+            Point::new(inner.x - offset.x, inner.y - offset.y),
+        )
+    });
+    if below.is_some() || !inside {
+        return below;
+    }
+    let mut node = AccessNode::new();
+    render.access(&mut node);
+    let label = node.label.filter(|l| !l.is_empty() && !node.hidden)?;
+    Some(SurfacePart {
+        role: node.role,
+        label,
+    })
 }
 
 impl SurfacePointer {
@@ -662,6 +770,47 @@ impl ResizeHandle {
         ))
     }
 
+    /// The handle of `r` that a press at `at` takes: one of the squares, or else
+    /// the edge between them. The middle of a small view is left alone, so that
+    /// it can still be dragged.
+    fn reached(r: Rect, at: Point) -> Option<ResizeHandle> {
+        // Whether `at` is near the start and near the end of a side.
+        let near = |at: f32, start: f32, length: f32, reach: f32| {
+            let is_near = |out: f32| out <= reach && -out <= reach.min(length * 0.25);
+            (is_near(start - at), is_near(at - start - length))
+        };
+        let on_square = |h: &ResizeHandle| {
+            let on = |edge: i8, at: f32, start: f32, length: f32| {
+                let (first, last) = near(at, start, length, HANDLE_REACH);
+                match edge {
+                    -1 => first,
+                    1 => last,
+                    _ => (at - start - length * 0.5).abs() <= HANDLE_REACH,
+                }
+            };
+            let (x, y) = h.edges();
+            h.place(r).is_some()
+                && on(x, at.x, r.min_x(), r.size.width)
+                && on(y, at.y, r.min_y(), r.size.height)
+        };
+        ResizeHandle::ALL.into_iter().find(on_square).or_else(|| {
+            let (left, right) = near(at.x, r.min_x(), r.size.width, EDGE_REACH);
+            let (top, bottom) = near(at.y, r.min_y(), r.size.height, EDGE_REACH);
+            let beside = at.y >= r.min_y() && at.y <= r.max_y();
+            let above = at.x >= r.min_x() && at.x <= r.max_x();
+            let edges = [
+                (right && beside, ResizeHandle::Right),
+                (left && beside, ResizeHandle::Left),
+                (bottom && above, ResizeHandle::Bottom),
+                (top && above, ResizeHandle::Top),
+            ];
+            edges
+                .into_iter()
+                .find(|(on, _)| *on)
+                .map(|(_, handle)| handle)
+        })
+    }
+
     /// `r` with this handle moved by `delta`; an edge stops at the opposite one.
     fn resize(self, r: Rect, delta: Point) -> Rect {
         let along = |edge: i8, from: f32, length: f32, by: f32| match edge {
@@ -712,6 +861,8 @@ pub struct Selected {
     tag: ViewTag,
     name: Option<String>,
     resizable: bool,
+    note: Option<String>,
+    spacing: Option<Insets>,
 }
 
 /// Outline `tag` as selected. See [`DesignSurface::selection`].
@@ -720,6 +871,8 @@ pub fn selected(tag: impl Into<ViewTag>) -> Selected {
         tag: tag.into(),
         name: None,
         resizable: false,
+        note: None,
+        spacing: None,
     }
 }
 
@@ -735,6 +888,75 @@ impl Selected {
         self.resizable = resizable;
         self
     }
+
+    /// Show this under the outline instead of the name, for example the size
+    /// while it is dragged.
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+
+    /// Shade the room that this container keeps free: `padding`, in content
+    /// points, along its edges, and what lies between its children.
+    pub fn spacing(mut self, padding: Insets) -> Self {
+        self.spacing = Some(padding);
+        self
+    }
+}
+
+/// Everything drawn on top of the content. See [`DesignSurface::marks`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SurfaceMarks {
+    selection: Vec<Selected>,
+    hovered: Option<ViewTag>,
+    highlighted: Option<ViewTag>,
+    insertion: Option<Insertion>,
+    band: Option<Rect>,
+    faded: Option<(Vec<ViewTag>, Color)>,
+}
+
+impl SurfaceMarks {
+    /// Nothing.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Outline these views as selected.
+    pub fn selection(mut self, selection: impl IntoIterator<Item = Selected>) -> Self {
+        self.selection = selection.into_iter().collect();
+        self
+    }
+
+    /// Outline this view as being under the pointer.
+    pub fn hovered(mut self, tag: Option<ViewTag>) -> Self {
+        self.hovered = tag;
+        self
+    }
+
+    /// Highlight this container, for example the one a drop would go into.
+    pub fn highlighted(mut self, tag: Option<ViewTag>) -> Self {
+        self.highlighted = tag;
+        self
+    }
+
+    /// Draw a line where something new would go.
+    pub fn insertion(mut self, at: Option<Insertion>) -> Self {
+        self.insertion = at;
+        self
+    }
+
+    /// Draw a rubber band around this area, in surface coordinates.
+    pub fn band(mut self, area: Option<Rect>) -> Self {
+        self.band = area;
+        self
+    }
+
+    /// Cover these views with `wash`, usually the background made partly
+    /// transparent, for what is there but would not be shown.
+    pub fn faded(mut self, tags: impl IntoIterator<Item = ViewTag>, wash: Color) -> Self {
+        self.faded = Some((tags.into_iter().collect(), wash));
+        self
+    }
 }
 
 /// The colours and sizes of the decorations, resolved from a theme.
@@ -748,6 +970,8 @@ pub struct SurfaceStyle {
     pub handle: Color,
     /// The wash over a highlighted container.
     pub highlight: Color,
+    /// The wash over the room a container keeps free.
+    pub spacing: Color,
     /// The thickness of the selection outline.
     pub outline: f32,
     /// The corners of a name tag.
@@ -763,11 +987,18 @@ impl SurfaceStyle {
     pub fn from_theme(theme: &Theme) -> Self {
         let accent = theme.color_of(ColorToken::Accent);
         let caption = theme.typography.caption1;
+        // The same wash is far more striking on a dark page.
+        let (wash, space) = if theme.appearance.is_dark() {
+            (0.02, 0.07)
+        } else {
+            (0.12, 0.168)
+        };
         Self {
             accent,
             on_accent: theme.color_of(ColorToken::OnAccent),
             handle: theme.color_of(ColorToken::Surface),
-            highlight: accent.with_alpha(accent.a * 0.12),
+            highlight: accent.with_alpha(accent.a * wash),
+            spacing: accent.with_alpha(accent.a * space),
             outline: 1.5,
             name_corners: theme.corners_of(RadiusToken::Sm),
             name_text: TextStyle::new()
@@ -826,6 +1057,8 @@ impl Fading {
 type PointerCallback = Rc<dyn Fn(&SurfacePointer)>;
 type KeyCallback = Rc<dyn Fn(&KeyEvent) -> bool>;
 type ResizeCallback = Rc<dyn Fn(&SurfaceResize)>;
+type FitCallback = Rc<dyn Fn(&ViewTag, ResizeHandle)>;
+type Describe = Rc<dyn Fn(&ViewTag) -> Option<String>>;
 type DragFrom = Rc<dyn Fn(&SurfacePointer) -> Option<DragItem>>;
 
 #[derive(Clone)]
@@ -837,13 +1070,11 @@ struct SurfaceProps {
     zoom: f32,
     constraints: Option<BoxConstraints>,
     handle: SurfaceHandle,
-    selection: Vec<Selected>,
-    hovered: Option<ViewTag>,
-    highlighted: Option<ViewTag>,
-    insertion: Option<Insertion>,
     on_pointer: Option<PointerCallback>,
     on_key: Option<KeyCallback>,
     on_resize: Option<ResizeCallback>,
+    on_fit: Option<FitCallback>,
+    describe: Option<Describe>,
     drag_from: Option<(DragState, DragFrom)>,
 }
 
@@ -868,8 +1099,6 @@ pub struct DesignSurfaceBox {
     over_handle: Option<ResizeHandle>,
     /// The magnification the content was last laid out for.
     laid_out_at: f32,
-    hover: Fading,
-    highlight: Fading,
     ring: SpringValue<f32>,
 }
 
@@ -890,9 +1119,23 @@ impl DesignSurfaceBox {
             position,
             content: Point::new(position.x / self.p.zoom, position.y / self.p.zoom),
             window: p.position,
+            part: None,
             pressed: matches!(self.press, Press::Held(_)),
             modifiers: p.modifiers,
         }
+    }
+
+    /// [`DesignSurfaceBox::report`] for a button that goes down.
+    fn report_press(
+        &self,
+        ctx: &EventCtx<'_>,
+        phase: SurfacePhase,
+        p: &PointerEvent,
+    ) -> SurfacePointer {
+        let mut report = self.report(phase, p, ctx.local());
+        let content = ctx.tree().children(ctx.node()).first();
+        report.part = content.and_then(|c| part_at(ctx.tree(), *c, report.content));
+        report
     }
 
     fn send(&self, report: &SurfacePointer) {
@@ -902,25 +1145,20 @@ impl DesignSurfaceBox {
     }
 
     /// The handle at `at`, with the view it resizes.
-    fn handle_at(&self, at: Point) -> Option<(ResizeHandle, &Selected, Rect)> {
+    fn handle_at(&self, at: Point) -> Option<(ResizeHandle, ViewTag, Rect)> {
         self.p.on_resize.as_ref()?;
-        self.p
-            .selection
-            .iter()
-            .filter(|s| s.resizable)
-            .find_map(|s| {
-                let snapshot = self.p.handle.0.borrow();
-                let placed = &snapshot.placed[snapshot.find(&s.tag)?];
-                let r = placed.rect;
-                let handle = ResizeHandle::ALL.into_iter().find(|h| {
-                    h.place(r)
-                        .filter(|c| in_view(placed.clip, *c))
-                        .is_some_and(|c| {
-                            (c.x - at.x).abs() <= HANDLE_REACH && (c.y - at.y).abs() <= HANDLE_REACH
-                        })
-                })?;
-                Some((handle, s, r))
-            })
+        let selection = self.p.handle.0.selection.borrow();
+        selection.iter().filter(|s| s.resizable).find_map(|s| {
+            let snapshot = self.p.handle.0.snapshot.borrow();
+            let placed = &snapshot.placed[snapshot.find(&s.tag)?];
+            let r = placed.rect;
+            let on_view = Point::new(
+                at.x.clamp(r.min_x(), r.max_x()),
+                at.y.clamp(r.min_y(), r.max_y()),
+            );
+            let handle = ResizeHandle::reached(r, at).filter(|_| in_view(placed.clip, on_view))?;
+            Some((handle, s.tag.clone(), r))
+        })
     }
 
     fn pointer(&mut self, ctx: &mut EventCtx<'_>, p: &PointerEvent) {
@@ -930,7 +1168,11 @@ impl DesignSurfaceBox {
                 ctx.capture_pointer();
                 ctx.request_focus();
                 ctx.handled();
-                if let Some((handle, selected, r)) = self.handle_at(at) {
+                if let Some((handle, tag, r)) = self.handle_at(at) {
+                    if let Some(f) = self.p.on_fit.clone().filter(|_| p.click_count == 2) {
+                        f(&tag, handle);
+                        return;
+                    }
                     let z = self.p.zoom;
                     let from = Rect::new(
                         r.min_x() / z,
@@ -940,7 +1182,7 @@ impl DesignSurfaceBox {
                     );
                     self.press = Press::Resize {
                         resize: SurfaceResize {
-                            tag: selected.tag.clone(),
+                            tag,
                             handle,
                             phase: DragPhase::Start,
                             delta: Point::ZERO,
@@ -954,7 +1196,7 @@ impl DesignSurfaceBox {
                     return;
                 }
                 self.press = Press::Held(None);
-                let mut report = self.report(SurfacePhase::Down, p, at);
+                let mut report = self.report_press(ctx, SurfacePhase::Down, p);
                 self.press = Press::Held(Some(report.clone()));
                 self.send(&report);
                 if p.click_count == 2 {
@@ -965,7 +1207,7 @@ impl DesignSurfaceBox {
             PointerPhase::Down if p.button == Some(PointerButton::Secondary) => {
                 ctx.request_focus();
                 ctx.handled();
-                self.send(&self.report(SurfacePhase::ContextMenu, p, at));
+                self.send(&self.report_press(ctx, SurfacePhase::ContextMenu, p));
             }
             PointerPhase::Move => {
                 ctx.handled();
@@ -1106,6 +1348,7 @@ impl DesignSurfaceBox {
                     position: Point::ZERO,
                     content: Point::ZERO,
                     window: Point::ZERO,
+                    part: None,
                     pressed: false,
                     modifiers: k.modifiers,
                 });
@@ -1117,125 +1360,6 @@ impl DesignSurfaceBox {
         }
         if self.p.on_key.clone().is_some_and(|f| f(k)) {
             ctx.handled();
-        }
-    }
-
-    // -- painting -----------------------------------------------------------
-
-    fn outline(&self, ctx: &mut PaintCtx<'_>, tag: &ViewTag, width: f32, color: Color) {
-        let s = self.p.handle.0.borrow();
-        // Every view with the tag: the rows of a list are one component.
-        for placed in s.placed.iter().filter(|p| p.tag == *tag) {
-            clipped(ctx, placed.clip, |ctx| {
-                ctx.quad(Quad::new(placed.rect).border(width, color));
-            });
-        }
-    }
-
-    fn paint_selected(&self, ctx: &mut PaintCtx<'_>, selected: &Selected) {
-        let style = &self.p.style;
-        let (r, shown, clip) = {
-            let s = self.p.handle.0.borrow();
-            let Some(placed) = s.find(&selected.tag).map(|i| &s.placed[i]) else {
-                return;
-            };
-            (placed.rect, placed.shown, placed.clip)
-        };
-        self.outline(ctx, &selected.tag, style.outline, style.accent);
-        if selected.resizable {
-            let places = ResizeHandle::ALL.iter().filter_map(|h| h.place(r));
-            for c in places.filter(|c| in_view(clip, *c)) {
-                let square = Rect::new(c.x - HANDLE * 0.5, c.y - HANDLE * 0.5, HANDLE, HANDLE);
-                ctx.quad(
-                    Quad::new(square)
-                        .background(style.handle)
-                        .corners(Corners::uniform(2.0, CornerStyle::Arc))
-                        .border(style.outline, style.accent),
-                );
-            }
-        }
-        // The name stands at the part that can be seen, or nowhere.
-        let Some(name) = selected.name.as_ref().filter(|_| !shown.size.is_empty()) else {
-            return;
-        };
-        let r = shown;
-        let (pad_x, pad_y) = (6.0, 2.0);
-        let gap = if selected.resizable { HANDLE } else { 2.0 };
-        self.p.fonts.with(|engine| {
-            let layout = engine.layout(name, &style.name_text, TextConstraints::UNBOUNDED);
-            let text = layout.measure().content_size;
-            let size = Size::new(text.width + pad_x * 2.0, text.height + pad_y * 2.0);
-            // Above the outline; under it when there is no room, and inside
-            // when there is none there either.
-            let y = if r.min_y() - gap >= size.height {
-                r.min_y() - gap - size.height
-            } else if r.max_y() + gap + size.height <= ctx.size().height {
-                r.max_y() + gap
-            } else {
-                r.min_y() + gap
-            };
-            let x = if ctx.is_rtl() {
-                r.max_x() - size.width
-            } else {
-                r.min_x()
-            };
-            let x = x.min(ctx.size().width - size.width).max(0.0);
-            let plate = Rect::from_origin_size(Point::new(x, y), size);
-            ctx.quad(
-                Quad::new(plate)
-                    .background(style.accent)
-                    .corners(style.name_corners.clamp_to(size)),
-            );
-            let at = Point::new(x + pad_x, y + pad_y);
-            ctx.glyph_run(engine.rasterize(&layout, at, style.on_accent));
-        });
-    }
-
-    fn paint_decorations(&self, ctx: &mut PaintCtx<'_>) {
-        let style = &self.p.style;
-        if let Some((tag, shown)) = self.highlight.now() {
-            let s = self.p.handle.0.borrow();
-            if let Some(placed) = s.find(tag).map(|i| &s.placed[i]) {
-                let wash = style.highlight;
-                let quad = Quad::new(placed.rect)
-                    .background(wash.with_alpha(wash.a * shown))
-                    .border(
-                        style.outline,
-                        style.accent.with_alpha(style.accent.a * shown),
-                    );
-                clipped(ctx, placed.clip, |ctx| {
-                    ctx.quad(quad);
-                });
-            }
-        }
-        if let Some((tag, shown)) = self.hover.now() {
-            if !self.p.selection.iter().any(|s| s.tag == *tag) {
-                let color = style.accent.with_alpha(style.accent.a * 0.6 * shown);
-                self.outline(ctx, tag, 1.0, color);
-            }
-        }
-        for selected in &self.p.selection {
-            self.paint_selected(ctx, selected);
-        }
-        let line = self
-            .p
-            .insertion
-            .as_ref()
-            .and_then(|i| self.p.handle.0.borrow().insertion_line(i));
-        if let Some((line, clip)) = line {
-            clipped(ctx, clip, |ctx| {
-                ctx.quad(
-                    Quad::new(line)
-                        .background(style.accent)
-                        .corners(Corners::uniform(LINE * 0.5, CornerStyle::Arc)),
-                );
-            });
-        }
-        let ring = self.ring.position().clamp(0.0, 1.0) * style.focus_ring.width;
-        if ring > 0.01 {
-            // Inside the edge, where the scroll view around it cannot cut it
-            // off.
-            ctx.quad(Quad::new(ctx.local_bounds()).border(ring, style.focus_ring.color));
         }
     }
 }
@@ -1252,7 +1376,6 @@ impl core::fmt::Debug for DesignSurfaceBox {
         f.debug_struct("DesignSurfaceBox")
             .field("active", &self.p.active)
             .field("zoom", &self.p.zoom)
-            .field("selection", &self.p.selection)
             .finish()
     }
 }
@@ -1278,21 +1401,32 @@ impl RenderNode for DesignSurfaceBox {
         }
         let size = ctx.layout_child(child, inner);
         ctx.place_child(child, Point::ZERO);
-        constraints.constrain(Size::new(size.width * zoom, size.height * zoom))
+        let size = constraints.constrain(Size::new(size.width * zoom, size.height * zoom));
+        // The marks cover the surface, whatever the zoom.
+        let marks = ctx.child(1);
+        ctx.layout_child(marks, BoxConstraints::tight(size));
+        ctx.place_child(marks, Point::ZERO);
+        size
     }
 
     fn paint(&self, ctx: &mut PaintCtx<'_>) {
-        *self.p.handle.0.borrow_mut() =
+        *self.p.handle.0.snapshot.borrow_mut() =
             Snapshot::take(ctx.tree(), ctx.node(), self.p.zoom, ctx.is_rtl());
+        let (content, marks) = (ctx.child(0), ctx.child(1));
         if self.p.zoom == 1.0 {
-            ctx.paint_children();
+            ctx.paint_child(content);
         } else {
             ctx.with_transform(Transform::uniform_scale(self.p.zoom), |ctx| {
-                ctx.paint_children()
+                ctx.paint_child(content)
             });
         }
-        if self.p.active {
-            self.paint_decorations(ctx);
+        ctx.paint_child(marks);
+        let style = &self.p.style;
+        let ring = self.ring.position().clamp(0.0, 1.0) * style.focus_ring.width;
+        if self.p.active && ring > 0.01 {
+            // Inside the edge, where the scroll view around it cannot cut it
+            // off.
+            ctx.quad(Quad::new(ctx.local_bounds()).border(ring, style.focus_ring.color));
         }
     }
 
@@ -1309,19 +1443,34 @@ impl RenderNode for DesignSurfaceBox {
             node.role = AccessRole::Group;
             node.label = Some(self.p.label.clone());
             node.actions |= AccessActions::FOCUS;
-            // The selection is all there is to say about the picture inside.
-            let names: Vec<&str> = self
-                .p
-                .selection
-                .iter()
-                .filter_map(|s| s.name.as_deref())
-                .collect();
+            let selection = self.p.handle.0.selection.borrow();
+            let names: Vec<&str> = selection.iter().filter_map(|s| s.name.as_deref()).collect();
             if !names.is_empty() {
                 node.value = Some(names.join(", "));
             }
         } else {
             node.role = AccessRole::Container;
         }
+    }
+
+    fn intercepted_access(&self, tree: &RenderTree, id: NodeId, node: &mut AccessNode) -> bool {
+        let Some(tag) = spokesman_of(tree, id) else {
+            return true;
+        };
+        node.actions = AccessActions::CLICK;
+        // Whatever it will do in the application, here it can be selected.
+        node.disabled = false;
+        if node.role == AccessRole::Container {
+            node.role = AccessRole::Group;
+        }
+        if node.label.as_ref().map_or(true, |l| l.is_empty()) {
+            node.label = self.p.describe.as_ref().and_then(|f| f(tag));
+        }
+        let selection = self.p.handle.0.selection.borrow();
+        if selection.iter().any(|s| s.tag == *tag) {
+            node.selected = Some(true);
+        }
+        true
     }
 
     fn hit_behavior(&self) -> HitBehavior {
@@ -1370,41 +1519,126 @@ impl RenderNode for DesignSurfaceBox {
     }
 
     fn advance(&mut self, tick: &Tick) -> Dirty {
-        let mut dirty = Dirty::NONE;
-        for value in [
-            &mut self.hover.shown,
-            &mut self.highlight.shown,
-            &mut self.ring,
-        ] {
-            if value.is_animating() {
-                tick.advance(value);
-                dirty |= Dirty::PAINT;
-            }
-            if value.is_animating() {
-                dirty |= Dirty::ANIMATION;
-            }
-        }
-        dirty
+        advance_all(&mut [&mut self.ring], tick)
     }
 
     fn is_animating(&self) -> bool {
-        self.hover.shown.is_animating()
-            || self.highlight.shown.is_animating()
-            || self.ring.is_animating()
+        self.ring.is_animating()
     }
 
     fn settle_motion(&mut self) {
-        self.hover.shown.settle();
-        self.highlight.shown.settle();
         self.ring.settle();
     }
+}
+
+fn advance_all(values: &mut [&mut SpringValue<f32>], tick: &Tick) -> Dirty {
+    let mut dirty = Dirty::NONE;
+    for value in values {
+        if value.is_animating() {
+            tick.advance(value);
+            dirty |= Dirty::PAINT;
+        }
+        if value.is_animating() {
+            dirty |= Dirty::ANIMATION;
+        }
+    }
+    dirty
+}
+
+/// The tag that `id` speaks for: its own, or that of a wrapper around it which
+/// has nothing to say itself.
+fn spokesman_of(tree: &RenderTree, id: NodeId) -> Option<&ViewTag> {
+    let silent = |id: NodeId| {
+        let mut node = AccessNode::new();
+        if let Some(render) = tree.render(id) {
+            render.access(&mut node);
+        }
+        node.role == AccessRole::Container
+    };
+    if silent(id) {
+        // It only speaks when nothing inside does so for it.
+        let mut inside = id;
+        while let [only] = tree.children(inside) {
+            if !tree.tags(*only).is_empty() {
+                break;
+            }
+            if !silent(*only) {
+                return None;
+            }
+            inside = *only;
+        }
+        return tree.tags(id).last();
+    }
+    let mut at = id;
+    loop {
+        if let Some(tag) = tree.tags(at).last() {
+            return Some(tag);
+        }
+        at = tree.parent(at)?;
+        if tree.children(at).len() != 1 || !silent(at) {
+            return None;
+        }
+    }
+}
+
+/// Serve a click asked for by a screen reader on a named view of an active
+/// surface: reported like a press and release of the pointer on it, whatever
+/// lies on top. False when the request is about something else.
+pub fn apply_access_action(tree: &RenderTree, request: &AccessActionRequest) -> bool {
+    if request.action != AccessAction::Click {
+        return false;
+    }
+    let Some(tag) = spokesman_of(tree, request.target) else {
+        return false;
+    };
+    let mut at = tree.parent(request.target);
+    let surface = loop {
+        let Some(id) = at else { return false };
+        match tree.node_ref::<DesignSurfaceBox>(id) {
+            Some(surface) if surface.p.active => break surface,
+            _ => at = tree.parent(id),
+        }
+    };
+    let hits = {
+        let s = surface.p.handle.0.snapshot.borrow();
+        let Some(rect) = s.find(tag).map(|i| s.placed[i].rect) else {
+            return false;
+        };
+        let mut hits = Vec::new();
+        let mut next = s.find(tag);
+        while let Some(i) = next {
+            let p = &s.placed[i];
+            hits.push(SurfaceHit {
+                tag: p.tag.clone(),
+                local: Point::ZERO,
+                rect: p.rect,
+            });
+            next = p.parent;
+        }
+        (hits, rect.center())
+    };
+    let (hits, position) = hits;
+    let zoom = surface.p.zoom;
+    let mut report = SurfacePointer {
+        phase: SurfacePhase::Down,
+        hits,
+        position,
+        content: Point::new(position.x / zoom, position.y / zoom),
+        window: tree.bounds(request.target).center(),
+        part: None,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    };
+    surface.send(&report);
+    report.phase = SurfacePhase::Up;
+    report.pressed = false;
+    surface.send(&report);
+    true
 }
 
 impl ViewNode for SurfaceProps {
     fn build(&self) -> Box<dyn RenderNode> {
         Box::new(DesignSurfaceBox {
-            hover: Fading::new(self.hovered.clone()),
-            highlight: Fading::new(self.highlighted.clone()),
             p: self.clone(),
             press: Press::None,
             over_handle: None,
@@ -1423,14 +1657,7 @@ impl ViewNode for SurfaceProps {
         if n.p.zoom != self.zoom || n.p.constraints != self.constraints {
             dirty |= Dirty::LAYOUT | Dirty::PAINT;
         }
-        if n.p.hovered != self.hovered || n.p.highlighted != self.highlighted {
-            n.hover.set(&self.hovered);
-            n.highlight.set(&self.highlighted);
-            dirty |= Dirty::PAINT | Dirty::ANIMATION;
-        }
         if n.p.active != self.active
-            || n.p.selection != self.selection
-            || n.p.insertion != self.insertion
             || n.p.style != self.style
             || n.p.label != self.label
             || n.p.handle != self.handle
@@ -1441,6 +1668,370 @@ impl ViewNode for SurfaceProps {
         if !self.active {
             n.abandon();
             n.over_handle = None;
+        }
+        n.p = self.clone();
+        dirty
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Marks
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct MarksProps {
+    fonts: Fonts,
+    style: SurfaceStyle,
+    active: bool,
+    handle: SurfaceHandle,
+    marks: SurfaceMarks,
+}
+
+/// Draws the marks over the content. A node of its own, so that new marks leave
+/// the content alone.
+struct MarksBox {
+    p: MarksProps,
+    hover: Fading,
+    highlight: Fading,
+}
+
+/// Where the name of a view at `own` stands. `at` lists the places to try, the
+/// best one first; `others` are the views a name can hide.
+fn name_place(
+    size: Size,
+    places: impl IntoIterator<Item = Point>,
+    own: Option<Rect>,
+    others: &[Rect],
+) -> Option<Rect> {
+    let area = |r: Rect| r.size.width * r.size.height;
+    let covers = |plate: Rect, r: Rect| plate.intersect(r).map_or(0.0, area);
+    let cost = |plate: Rect| {
+        let hidden: f32 = others.iter().map(|r| covers(plate, *r)).sum();
+        // On itself is better than on a neighbour, unless little of it is left.
+        let itself = own.map_or(0.0, |own| {
+            let covered = covers(plate, own);
+            let much = covered > area(own) * NAME_COVERS;
+            covered * if much { 3.0 } else { 0.5 }
+        });
+        hidden + itself
+    };
+    let plates = places.into_iter().map(|p| Rect::from_origin_size(p, size));
+    // The first of equals: `min_by` keeps it.
+    plates.min_by(|a, b| cost(*a).total_cmp(&cost(*b)))
+}
+
+impl MarksBox {
+    fn outline(&self, ctx: &mut PaintCtx<'_>, tag: &ViewTag, width: f32, color: Color) {
+        let s = self.p.handle.0.snapshot.borrow();
+        // Every view with the tag: the rows of a list are one component.
+        for placed in s.placed.iter().filter(|p| p.tag == *tag) {
+            clipped(ctx, placed.clip, |ctx| {
+                ctx.quad(Quad::new(placed.rect).border(width, color));
+            });
+        }
+    }
+
+    /// Words on a plate in the accent colour, at the place that `place` picks
+    /// for a plate of that size.
+    fn plate(&self, ctx: &mut PaintCtx<'_>, words: &str, place: impl FnOnce(Size) -> Option<Rect>) {
+        let style = &self.p.style;
+        let (pad_x, pad_y) = (6.0, 2.0);
+        self.p.fonts.with(|engine| {
+            let layout = engine.layout(words, &style.name_text, TextConstraints::UNBOUNDED);
+            let text = layout.measure().content_size;
+            let size = Size::new(text.width + pad_x * 2.0, text.height + pad_y * 2.0);
+            let Some(plate) = place(size) else { return };
+            ctx.quad(
+                Quad::new(plate)
+                    .background(style.accent)
+                    .corners(style.name_corners.clamp_to(size)),
+            );
+            let at = Point::new(plate.min_x() + pad_x, plate.min_y() + pad_y);
+            ctx.glyph_run(engine.rasterize(&layout, at, style.on_accent));
+        });
+    }
+
+    fn paint_selected(&self, ctx: &mut PaintCtx<'_>, selected: &Selected) {
+        let style = &self.p.style;
+        let s = self.p.handle.0.snapshot.borrow();
+        let Some(index) = s.find(&selected.tag) else {
+            return;
+        };
+        let (r, shown, clip) = {
+            let placed = &s.placed[index];
+            (placed.rect, placed.shown, placed.clip)
+        };
+        if let Some(padding) = selected.spacing {
+            self.paint_spacing(ctx, &s, index, padding);
+        }
+        self.outline(ctx, &selected.tag, style.outline, style.accent);
+        if selected.resizable {
+            let places = ResizeHandle::ALL.iter().filter_map(|h| h.place(r));
+            for c in places.filter(|c| in_view(clip, *c)) {
+                let square = Rect::new(c.x - HANDLE * 0.5, c.y - HANDLE * 0.5, HANDLE, HANDLE);
+                ctx.quad(
+                    Quad::new(square)
+                        .background(style.handle)
+                        .corners(Corners::uniform(2.0, CornerStyle::Arc))
+                        .border(style.outline, style.accent),
+                );
+            }
+        }
+        // The words stand at the part that can be seen, or nowhere.
+        if shown.size.is_empty() {
+            return;
+        }
+        let r = shown;
+        let room = ctx.size();
+        let rtl = ctx.is_rtl();
+        let gap = if selected.resizable { HANDLE } else { 2.0 };
+        // While there is a note, that is what matters, and there is no room for
+        // both at something small.
+        if let Some(name) = selected.name.as_ref().filter(|_| selected.note.is_none()) {
+            // Only what has nothing named inside is hidden by a name; a
+            // container is mostly its children.
+            let mut filled = vec![false; s.placed.len()];
+            for p in &s.placed {
+                if let Some(parent) = p.parent {
+                    filled[parent] = true;
+                }
+            }
+            let leaf = |i: usize| !filled[i];
+            let others: Vec<Rect> = (0..s.placed.len())
+                .filter(|i| leaf(*i) && s.placed[*i].tag != selected.tag)
+                .map(|i| s.placed[i].shown)
+                .collect();
+            let own = leaf(index).then_some(shown);
+            self.plate(ctx, name, |size| {
+                let (above, below) = (r.min_y() - gap - size.height, r.max_y() + gap);
+                let (start, end) = if rtl {
+                    (r.max_x() - size.width, r.min_x())
+                } else {
+                    (r.min_x(), r.max_x() - size.width)
+                };
+                // Inside, clear of the handles at the corners.
+                let inside = r.min_y() + gap;
+                let toward = if rtl { -gap } else { gap };
+                let across = |x: f32| x.min(room.width - size.width).max(0.0);
+                let places = [
+                    (start, above),
+                    (end, above),
+                    (start, below),
+                    (end, below),
+                    (end - toward, inside),
+                    (start + toward, inside),
+                ];
+                // Beside it, when there is room.
+                let beside = [r.max_x() + gap, r.min_x() - gap - size.width]
+                    .into_iter()
+                    .filter(|x| *x >= 0.0 && x + size.width <= room.width)
+                    .map(|x| (x, r.min_y()));
+                let places = places[..4]
+                    .iter()
+                    .copied()
+                    .chain(beside)
+                    .chain(places[4..].iter().copied())
+                    .filter(|(_, y)| *y >= 0.0 && y + size.height <= room.height)
+                    .map(|(x, y)| Point::new(across(x), y));
+                name_place(size, places, own, &others).or(Some(Rect::from_origin_size(
+                    Point::new(across(start), inside),
+                    size,
+                )))
+            });
+        }
+        if let Some(note) = &selected.note {
+            self.plate(ctx, note, |size| {
+                let x = r.center().x - size.width * 0.5;
+                let x = x.min(room.width - size.width).max(0.0);
+                let y = r.max_y() + gap;
+                let y = if y + size.height <= room.height {
+                    y
+                } else {
+                    r.max_y() - gap - size.height
+                };
+                Some(Rect::from_origin_size(Point::new(x, y), size))
+            });
+        }
+    }
+
+    fn paint_spacing(
+        &self,
+        ctx: &mut PaintCtx<'_>,
+        s: &Snapshot,
+        container: usize,
+        padding: Insets,
+    ) {
+        let placed = &s.placed[container];
+        let r = placed.rect;
+        let zoom = s.zoom;
+        let limit = |v: f32, room: f32| (v * zoom).clamp(0.0, room * 0.5);
+        let (left, right) = (
+            limit(padding.left, r.size.width),
+            limit(padding.right, r.size.width),
+        );
+        let (top, bottom) = (
+            limit(padding.top, r.size.height),
+            limit(padding.bottom, r.size.height),
+        );
+        let middle = r.size.height - top - bottom;
+        let mut areas = vec![
+            Rect::new(r.min_x(), r.min_y(), r.size.width, top),
+            Rect::new(r.min_x(), r.max_y() - bottom, r.size.width, bottom),
+            Rect::new(r.min_x(), r.min_y() + top, left, middle),
+            Rect::new(r.max_x() - right, r.min_y() + top, right, middle),
+        ];
+        let children = s.children(container);
+        let axis = s.axis(container, &children);
+        for pair in children.windows(2) {
+            let (a, b) = (pair[0].rect, pair[1].rect);
+            let area = match axis {
+                Axis::Vertical => {
+                    let width = r.size.width - left - right;
+                    Rect::new(r.min_x() + left, a.max_y(), width, b.min_y() - a.max_y())
+                }
+                Axis::Horizontal => {
+                    let (a, b) = if s.rtl { (b, a) } else { (a, b) };
+                    let from = a.min_y().min(b.min_y());
+                    let height = a.max_y().max(b.max_y()) - from;
+                    Rect::new(a.max_x(), from, b.min_x() - a.max_x(), height)
+                }
+            };
+            areas.push(area);
+        }
+        clipped(ctx, placed.clip, |ctx| {
+            for area in areas {
+                if area.size.width > 0.5 && area.size.height > 0.5 {
+                    ctx.quad(Quad::new(area).background(self.p.style.spacing));
+                }
+            }
+        });
+    }
+}
+
+impl RenderNode for MarksBox {
+    fn type_name(&self) -> &'static str {
+        "SurfaceMarks"
+    }
+
+    fn layout(&mut self, _ctx: &mut LayoutCtx<'_>, constraints: BoxConstraints) -> Size {
+        constraints.smallest()
+    }
+
+    fn paint(&self, ctx: &mut PaintCtx<'_>) {
+        if !self.p.active {
+            return;
+        }
+        let style = &self.p.style;
+        let marks = &self.p.marks;
+        let handle = &self.p.handle.0;
+        if let Some((tags, wash)) = &marks.faded {
+            let s = handle.snapshot.borrow();
+            for placed in s.placed.iter().filter(|p| tags.contains(&p.tag)) {
+                clipped(ctx, placed.clip, |ctx| {
+                    ctx.quad(Quad::new(placed.rect).background(*wash));
+                });
+            }
+        }
+        if let Some((tag, shown)) = self.highlight.now() {
+            let s = handle.snapshot.borrow();
+            if let Some(placed) = s.find(tag).map(|i| &s.placed[i]) {
+                let wash = style.highlight;
+                let quad = Quad::new(placed.rect)
+                    .background(wash.with_alpha(wash.a * shown))
+                    .border(
+                        style.outline,
+                        style.accent.with_alpha(style.accent.a * shown),
+                    );
+                clipped(ctx, placed.clip, |ctx| {
+                    ctx.quad(quad);
+                });
+            }
+        }
+        if let Some((tag, shown)) = self.hover.now() {
+            if !marks.selection.iter().any(|s| s.tag == *tag) {
+                let color = style.accent.with_alpha(style.accent.a * 0.6 * shown);
+                self.outline(ctx, tag, 1.0, color);
+            }
+        }
+        for selected in &marks.selection {
+            self.paint_selected(ctx, selected);
+        }
+        let line = marks
+            .insertion
+            .as_ref()
+            .and_then(|i| handle.snapshot.borrow().insertion_line(i));
+        if let Some((line, clip)) = line {
+            clipped(ctx, clip, |ctx| {
+                ctx.quad(
+                    Quad::new(line)
+                        .background(style.accent)
+                        .corners(Corners::uniform(LINE * 0.5, CornerStyle::Arc)),
+                );
+            });
+        }
+        if let Some(band) = marks.band {
+            ctx.quad(
+                Quad::new(band)
+                    .background(style.highlight)
+                    .border(1.0, style.accent),
+            );
+        }
+    }
+
+    fn access(&self, node: &mut AccessNode) {
+        node.hidden = true;
+    }
+
+    fn hit_behavior(&self) -> HitBehavior {
+        HitBehavior::Ignore
+    }
+
+    fn advance(&mut self, tick: &Tick) -> Dirty {
+        advance_all(
+            &mut [&mut self.hover.shown, &mut self.highlight.shown],
+            tick,
+        )
+    }
+
+    fn is_animating(&self) -> bool {
+        self.hover.shown.is_animating() || self.highlight.shown.is_animating()
+    }
+
+    fn settle_motion(&mut self) {
+        self.hover.shown.settle();
+        self.highlight.shown.settle();
+    }
+}
+
+impl ViewNode for MarksProps {
+    fn build(&self) -> Box<dyn RenderNode> {
+        *self.handle.0.selection.borrow_mut() = self.marks.selection.clone();
+        Box::new(MarksBox {
+            hover: Fading::new(self.marks.hovered.clone()),
+            highlight: Fading::new(self.marks.highlighted.clone()),
+            p: self.clone(),
+        })
+    }
+
+    fn update(&self, node: &mut dyn RenderNode) -> Dirty {
+        let n = node
+            .downcast_mut::<MarksBox>()
+            .expect("the same view type means the same render node type");
+        *self.handle.0.selection.borrow_mut() = self.marks.selection.clone();
+        let mut dirty = Dirty::NONE;
+        let (old, new) = (&n.p.marks, &self.marks);
+        if old.hovered != new.hovered || old.highlighted != new.highlighted {
+            n.hover.set(&new.hovered);
+            n.highlight.set(&new.highlighted);
+            dirty |= Dirty::PAINT | Dirty::ANIMATION;
+        }
+        if n.p.marks != self.marks
+            || n.p.active != self.active
+            || n.p.style != self.style
+            || n.p.handle != self.handle
+            || !n.p.fonts.ptr_eq(&self.fonts)
+        {
+            dirty |= Dirty::PAINT;
         }
         n.p = self.clone();
         dirty
@@ -1469,15 +2060,15 @@ pub fn design_surface_in(fonts: &Fonts, theme: &Theme, content: impl Into<View>)
             zoom: 1.0,
             constraints: None,
             handle: SurfaceHandle::new(),
-            selection: Vec::new(),
-            hovered: None,
-            highlighted: None,
-            insertion: None,
             on_pointer: None,
             on_key: None,
             on_resize: None,
+            on_fit: None,
+            describe: None,
             drag_from: None,
         },
+        marks: SurfaceMarks::new(),
+        marks_from: None,
     }
 }
 
@@ -1486,6 +2077,8 @@ pub struct DesignSurface {
     content: View,
     key: Option<Key>,
     props: SurfaceProps,
+    marks: SurfaceMarks,
+    marks_from: Option<Rc<dyn Fn() -> SurfaceMarks>>,
 }
 
 impl DesignSurface {
@@ -1536,7 +2129,7 @@ impl DesignSurface {
 
     /// Outline these views as selected.
     pub fn selection(mut self, selection: impl IntoIterator<Item = Selected>) -> Self {
-        self.props.selection = selection.into_iter().collect();
+        self.marks = self.marks.selection(selection);
         self
     }
 
@@ -1544,19 +2137,36 @@ impl DesignSurface {
     /// by itself, because only the application knows which of the views in
     /// [`SurfacePointer::hits`] a click would take.
     pub fn hovered(mut self, tag: Option<ViewTag>) -> Self {
-        self.props.hovered = tag;
+        self.marks.hovered = tag;
         self
     }
 
     /// Highlight this container, for example the one a drop would go into.
     pub fn highlighted(mut self, tag: Option<ViewTag>) -> Self {
-        self.props.highlighted = tag;
+        self.marks.highlighted = tag;
         self
     }
 
     /// Draw a line where something new would go.
     pub fn insertion(mut self, at: Option<Insertion>) -> Self {
-        self.props.insertion = at;
+        self.marks.insertion = at;
+        self
+    }
+
+    /// Take what is drawn on top from `f`, in place of the four methods above.
+    ///
+    /// `f` is a component of its own: when a signal it reads changes, only the
+    /// marks are made again and the content stays as it is. Needs a running
+    /// application around it, like every component.
+    pub fn marks(mut self, f: impl Fn() -> SurfaceMarks + 'static) -> Self {
+        self.marks_from = Some(Rc::new(f));
+        self
+    }
+
+    /// What a screen reader calls a named view that has no words of its own,
+    /// such as a container.
+    pub fn describe(mut self, f: impl Fn(&ViewTag) -> Option<String> + 'static) -> Self {
+        self.props.describe = Some(Rc::new(f));
         self
     }
 
@@ -1582,6 +2192,13 @@ impl DesignSurface {
         self
     }
 
+    /// Called for a double click on a resize handle, which usually means: as
+    /// large as the content needs.
+    pub fn on_fit(mut self, f: impl Fn(&ViewTag, ResizeHandle) + 'static) -> Self {
+        self.props.on_fit = Some(Rc::new(f));
+        self
+    }
+
     /// Let views be dragged off the surface. Called once per press, with the
     /// report of that press, when the pointer has moved far enough; what it
     /// returns goes to the drop targets sharing `state`, which can be the one
@@ -1598,10 +2215,64 @@ impl DesignSurface {
 
 impl From<DesignSurface> for View {
     fn from(s: DesignSurface) -> View {
-        let mut b = Builder::new(s.props).child(s.content);
+        let (fonts, style) = (s.props.fonts.clone(), s.props.style.clone());
+        let (active, handle) = (s.props.active, s.props.handle.clone());
+        let marks = move |marks: SurfaceMarks| {
+            Builder::new(MarksProps {
+                fonts: fonts.clone(),
+                style: style.clone(),
+                active,
+                handle: handle.clone(),
+                marks,
+            })
+        };
+        let marks: View = match s.marks_from {
+            Some(from) => component("marks", move |_| marks(from()).into()),
+            None => marks(s.marks).into(),
+        };
+        let mut b = Builder::new(s.props).child(s.content).child(marks);
         if let Some(key) = s.key {
             b = b.key(key);
         }
         b.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_view_can_be_dragged_and_resized() {
+        let reached = |r, x, y| ResizeHandle::reached(r, Point::new(x, y));
+        let small = Rect::new(100.0, 100.0, 16.0, 10.0);
+        assert_eq!(reached(small, 108.0, 105.0), None, "its middle");
+        let corner = Some(ResizeHandle::BottomRight);
+        assert_eq!(reached(small, 116.0, 110.0), corner);
+        assert_eq!(reached(small, 120.0, 114.0), corner, "from outside");
+        // Too low for a square in the middle, but the edge is there.
+        let flat = Rect::new(100.0, 100.0, 200.0, 24.0);
+        assert_eq!(reached(flat, 300.0, 112.0), Some(ResizeHandle::Right));
+        assert_eq!(reached(flat, 200.0, 123.0), Some(ResizeHandle::Bottom));
+        assert_eq!(reached(flat, 200.0, 112.0), None);
+        assert_eq!(reached(flat, 306.0, 112.0), None);
+    }
+
+    #[test]
+    fn a_name_goes_where_it_hides_least() {
+        let size = Size::new(40.0, 16.0);
+        let own = Rect::new(0.0, 100.0, 200.0, 30.0);
+        let above = Point::new(0.0, 80.0);
+        let above_end = Point::new(160.0, 80.0);
+        let inside = Point::new(150.0, 105.0);
+        let places = [above, above_end, inside];
+        let at = |others: &[Rect]| name_place(size, places, Some(own), others).unwrap().origin;
+
+        assert_eq!(at(&[]), above);
+        // A short view above leaves its other end free.
+        assert_eq!(at(&[Rect::new(0.0, 70.0, 80.0, 28.0)]), above_end);
+        // One as wide as this leaves only the view itself.
+        assert_eq!(at(&[Rect::new(0.0, 70.0, 200.0, 28.0)]), inside);
+        assert_eq!(name_place(size, [], Some(own), &[]), None);
     }
 }

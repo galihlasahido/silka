@@ -827,6 +827,39 @@ fn the_placeholder_uses_the_tertiary_label_color_not_the_text_color() {
 }
 
 #[test]
+fn new_colours_reach_the_text_of_a_field_that_stays() {
+    let f = fonts();
+    let light = Theme::cupertino(Appearance::Light);
+    let dark = Theme::cupertino(Appearance::Dark);
+    let hint = silka_paint::Color::hex(0x336699);
+    let ink = |u: &mut Test| {
+        u.tree.layout(BoxConstraints::loose(SPACE));
+        let scene = u.scene();
+        let run = scene.commands().iter().find_map(|c| match c {
+            Command::GlyphRun(r) => Some(r.color),
+            _ => None,
+        });
+        run.expect("text")
+    };
+
+    let mut u = Test::new(text_field_in(&f, &light, "Value"));
+    assert_eq!(ink(&mut u), light.color.label);
+    reconcile(&mut u.tree, text_field_in(&f, &dark, "Value"));
+    assert_eq!(ink(&mut u), dark.color.label);
+    reconcile(
+        &mut u.tree,
+        text_field_in(&f, &dark, "Value").disabled(true),
+    );
+    assert_eq!(ink(&mut u), dark.color.disabled_label);
+
+    let empty = || text_field_in(&f, &dark, "").placeholder("Search");
+    reconcile(&mut u.tree, empty());
+    assert_eq!(ink(&mut u), dark.color.tertiary_label);
+    reconcile(&mut u.tree, empty().placeholder_color_raw(hint));
+    assert_eq!(ink(&mut u), hint);
+}
+
+#[test]
 fn dark_mode_replaces_every_color_without_touching_geometry() {
     let f = fonts();
     let light = Theme::cupertino(Appearance::Light);

@@ -549,8 +549,8 @@ pub use command_palette::{
 };
 pub use design_surface::{
     design_node, design_surface, design_surface_in, selected, use_surface_handle, DesignSurface,
-    Insertion, ResizeHandle, Selected, SurfaceHandle, SurfaceHit, SurfacePhase, SurfacePointer,
-    SurfaceResize, SurfaceStyle,
+    DesignSurfaceBox, Insertion, ResizeHandle, Selected, SurfaceHandle, SurfaceHit, SurfaceMarks,
+    SurfacePart, SurfacePhase, SurfacePointer, SurfaceResize, SurfaceStyle,
 };
 pub use dialog::{
     action, activate_default, alert, alert_in, dialog, dialog_in, ActionKind, ButtonOrder,
@@ -598,8 +598,8 @@ pub use radio::{
     RadioGroup, RadioGroupBox, RadioGroupProps, RadioItem, RadioNode, RadioProps, RadioStyle,
 };
 pub use scroll_view::{
-    scroll_view, scroll_view_in, ScrollBar, ScrollBuilder, ScrollProps, ScrollView, Scrollbar,
-    ScrollbarStyle, Thumb,
+    scroll_view, scroll_view_in, use_scroll_handle, ScrollBar, ScrollBuilder, ScrollHandle,
+    ScrollProps, ScrollView, Scrollbar, ScrollbarStyle, Thumb,
 };
 pub use segmented_control::{
     segment, segmented_control, segmented_control_in, OnPick, Segment, SegmentBox, SegmentProps,

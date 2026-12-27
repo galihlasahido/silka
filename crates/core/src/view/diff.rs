@@ -255,7 +255,15 @@ fn diff_children(tree: &mut RenderTree, parent: NodeId, views: &[View], stats: &
         };
 
         tree.set_tags(id, &view.tags);
-        diff_children(tree, id, &view.children, stats);
+        if view.kept {
+            // Its content is known only while it stays where it was. In another
+            // place it is a new node, which has to be filled.
+            if candidate != Some(id) {
+                tree.note_unfilled(id);
+            }
+        } else {
+            diff_children(tree, id, &view.children, stats);
+        }
         order.push(id);
     }
 

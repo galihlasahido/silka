@@ -74,9 +74,9 @@ mod tests;
 
 pub use drag::{DragAxis, DragCallback, DragGesture, DragNudge, DragPhase, DragSource, DragUpdate};
 pub use event::{
-    Buttons, Event, FocusEvent, ImeEvent, KeyCode, KeyEvent, KeyState, Modifiers, NamedKey,
-    PointerButton, PointerEvent, PointerId, PointerKind, PointerPhase, ScrollDelta, ScrollEvent,
-    ScrollPhase,
+    Buttons, Event, FocusEvent, ImeEvent, KeyCode, KeyEvent, KeyState, MagnifyEvent, Modifiers,
+    NamedKey, PointerButton, PointerEvent, PointerId, PointerKind, PointerPhase, ScrollDelta,
+    ScrollEvent, ScrollPhase,
 };
 pub use focus::{
     enclosing_scope, is_focusable, tab_order, FocusChange, FocusDirection, FocusManager,

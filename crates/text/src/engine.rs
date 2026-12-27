@@ -48,6 +48,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 
 use cosmic_text::{
     Align, Attrs, Buffer, CacheKeyFlags, Metrics, Shaping, SwashCache, SwashContent, Wrap,
@@ -176,6 +177,8 @@ pub struct TextEngine {
     /// Measurements that hold at every width that still fits them.
     intrinsics: LruMap<IntrinsicKey, Intrinsic>,
     shapes: u64,
+    /// See [`TextEngine::ellipsis`]. An application has a handful of styles.
+    ellipses: HashMap<StyleKey, Rc<TextLayout>>,
 }
 
 impl std::fmt::Debug for TextEngine {
@@ -223,6 +226,7 @@ impl TextEngine {
             measures: LruMap::new(MEASURE_CACHE_CAPACITY),
             intrinsics: LruMap::new(INTRINSIC_CACHE_CAPACITY),
             shapes: 0,
+            ellipses: HashMap::new(),
         }
     }
 
@@ -236,6 +240,7 @@ impl TextEngine {
         self.fonts.db_mut().load_font_data(data);
         self.measures.clear();
         self.intrinsics.clear();
+        self.ellipses.clear();
     }
 
     /// The scale factor of the screen the text will be rasterized for (2.0 on
@@ -306,6 +311,7 @@ impl TextEngine {
     pub fn clear_caches(&mut self) {
         self.measures.clear();
         self.intrinsics.clear();
+        self.ellipses.clear();
         self.cache.clear();
     }
 
@@ -746,6 +752,32 @@ impl TextEngine {
             scene.push(run);
         }
         layout.measure()
+    }
+
+    /// The "…" that ends a line which was cut short, in `style`.
+    ///
+    /// Shaped once per style: a list of a thousand lines that become too long
+    /// all at once must not shape a thousand of them.
+    ///
+    /// ```
+    /// use silka_text::{TextEngine, TextStyle};
+    ///
+    /// let mut engine = TextEngine::bundled_only();
+    /// let style = TextStyle::new().size(13.0);
+    /// let width = engine.ellipsis(&style).measure().content_size.width;
+    /// assert!(width > 0.0);
+    /// let shaped = engine.shape_count();
+    /// engine.ellipsis(&style);
+    /// assert_eq!(engine.shape_count(), shaped);
+    /// ```
+    pub fn ellipsis(&mut self, style: &TextStyle) -> Rc<TextLayout> {
+        let key = style.key();
+        if let Some(known) = self.ellipses.get(&key) {
+            return known.clone();
+        }
+        let layout = Rc::new(self.layout("…", style, TextConstraints::UNBOUNDED));
+        self.ellipses.insert(key, layout.clone());
+        layout
     }
 
     /// The size of a single line of text with no width bound — the fastest path

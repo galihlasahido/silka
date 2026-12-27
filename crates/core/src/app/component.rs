@@ -11,15 +11,18 @@
 //! diffed. Without that node the only option left is diffing the whole tree
 //! from the root on every signal change — precisely what §2.5 set out to avoid.
 
+use std::rc::Rc;
+
 use silka_paint::{Point, Size};
+use silka_theme::Theme;
 
 use crate::access::{AccessNode, AccessRole};
 use crate::scheduler::Dirty;
-use crate::signals::{current_scope, scope as enter_scope, Key, ScopeId};
+use crate::signals::{current_scope, scope as enter_scope, Key, Runtime, ScopeId};
 use crate::tree::{BoxConstraints, LayoutCtx, RenderNode};
-use crate::view::{View, ViewNode};
+use crate::view::{pinned_theme, with_theme, View, ViewNode};
 
-use super::host::{current_host, BuildCtx, ComponentBuilder};
+use super::host::{current_host, BuildCtx, ComponentBuilder, HostShared};
 
 // ---------------------------------------------------------------------------
 // Render node
@@ -140,8 +143,72 @@ where
     let host = current_host().expect(
         "component() may only be called while a component is being built (inside AppRuntime::frame)",
     );
+    build(&host, key.into(), body).1
+}
+
+/// [`component`] that is built again only when it has to be: when `inputs` are
+/// others than last time, or a signal changed that it or something in it reads.
+///
+/// An ordinary component is also built whenever the one around it is, which is
+/// what keeps values passed into its closure up to date. For a large part of a
+/// window that hangs on few values this is a waste; name those values here.
+///
+/// **Everything the closure takes from outside has to be in `inputs`**, except
+/// signals and what never changes. The rest would go on showing what it was
+/// when the component was last built.
+///
+/// ```
+/// use silka_core::app::{app, component_with};
+/// use silka_core::signals::use_signal;
+/// use silka_core::view::{column, fixed, View};
+///
+/// let mut ui = app(|_cx| {
+///     let scrolled = use_signal(|| 0.0);
+///     let page = 7;
+///     let content = component_with("page", page, move |_cx| {
+///         // Built once per page, however often `scrolled` changes.
+///         fixed(40.0, 20.0 * page as f32).into()
+///     });
+///     column([View::from(fixed(40.0, scrolled.get())), content]).into()
+/// });
+/// ui.frame();
+/// ```
+pub fn component_with<I, F>(key: impl Into<Key>, inputs: I, body: F) -> View
+where
+    I: PartialEq + 'static,
+    F: Fn(&BuildCtx) -> View + 'static,
+{
+    let host = current_host().expect(
+        "component_with() may only be called while a component is being built (inside AppRuntime::frame)",
+    );
     let key: Key = key.into();
-    let builder: ComponentBuilder = std::rc::Rc::new(body);
+    let theme = pinned_theme();
+    let runtime = Runtime::current().expect("a component is being built");
+    let around = current_scope().expect("a component is being built");
+    let known = runtime.known_child(around, &key).filter(|scope| {
+        host.with_inputs(*scope, |old: &(I, Option<Theme>)| {
+            old.0 == inputs && old.1 == theme
+        })
+    });
+    if let Some(scope) = known.filter(|_| runtime.keep_child(around, &key)) {
+        let same = crate::view::Builder::new(ComponentProps { scope }).key(key);
+        return View::from(same).kept();
+    }
+    let (scope, view) = build(&host, key, body);
+    host.remember_inputs(scope, (inputs, theme));
+    view
+}
+
+fn build<F>(host: &Rc<HostShared>, key: Key, body: F) -> (ScopeId, View)
+where
+    F: Fn(&BuildCtx) -> View + 'static,
+{
+    // A part of the window with a theme of its own keeps it when only this
+    // component is rebuilt, far from the `with_theme` around it.
+    let builder: ComponentBuilder = match pinned_theme() {
+        Some(theme) => Rc::new(move |cx| with_theme(theme, || body(cx))),
+        None => Rc::new(body),
+    };
 
     let cx = BuildCtx::new(host.clone());
     let for_scope = builder.clone();
@@ -152,8 +219,8 @@ where
 
     host.register(scope, builder);
 
-    crate::view::Builder::new(ComponentProps { scope })
+    let view = crate::view::Builder::new(ComponentProps { scope })
         .key(key)
-        .child(content)
-        .into()
+        .child(content);
+    (scope, view.into())
 }

@@ -295,13 +295,24 @@ pub trait RenderNode: AsAny {
     ///
     /// Events normally reach the innermost node first. A node that answers yes
     /// comes before its whole subtree instead: nothing below it is hit, hovered,
-    /// focused, tabbed to or read out by a screen reader, and pressing a button
-    /// in there presses this node. It also has to answer
+    /// focused or tabbed to, a screen reader hears of it only what
+    /// [`RenderNode::intercepted_access`] lets through, and pressing a button in
+    /// there presses this node. It also has to answer
     /// [`HitBehavior::Opaque`], or a click on it reaches nobody.
     ///
     /// Scrolling is the exception: content that scrolls keeps scrolling, and
     /// this node sees only what nothing inside wanted.
     fn intercepts_input(&self) -> bool {
+        false
+    }
+
+    /// What a screen reader hears about `id`, a node below this one, while this
+    /// one [takes its input](RenderNode::intercepts_input).
+    ///
+    /// `node` is what `id` says about itself, without its actions, since those
+    /// would go around this node. Return false to leave out `id` and everything
+    /// in it, which is what happens by default.
+    fn intercepted_access(&self, _tree: &RenderTree, _id: NodeId, _node: &mut AccessNode) -> bool {
         false
     }
 
@@ -555,6 +566,8 @@ pub struct RenderTree {
     measure_cache: bool,
     /// Some node scales its children, so positions need the slow walk.
     scaled: bool,
+    /// See [`RenderTree::note_unfilled`].
+    unfilled: Vec<NodeId>,
 }
 
 impl Default for RenderTree {
@@ -564,6 +577,16 @@ impl Default for RenderTree {
 }
 
 impl RenderTree {
+    /// `id` is new, but the view it came from did not say what is in it.
+    pub(crate) fn note_unfilled(&mut self, id: NodeId) {
+        self.unfilled.push(id);
+    }
+
+    /// The nodes noted since the last call.
+    pub(crate) fn take_unfilled(&mut self) -> Vec<NodeId> {
+        std::mem::take(&mut self.unfilled)
+    }
+
     /// A new tree containing a single root node.
     pub fn new() -> Self {
         let id = TreeId(NEXT_TREE.fetch_add(1, Ordering::Relaxed));
@@ -582,6 +605,7 @@ impl RenderTree {
             clear_color: Color::TRANSPARENT,
             measure_cache: true,
             scaled: false,
+            unfilled: Vec::new(),
         };
         let root = tree.alloc(None, None, TypeId::of::<Root>(), Box::<Root>::default());
         tree.root = root;

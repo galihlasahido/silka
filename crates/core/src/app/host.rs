@@ -167,6 +167,8 @@ impl Default for ScaleFactor {
 struct Registry {
     builders: HashMap<ScopeId, ComponentBuilder>,
     anchors: HashMap<ScopeId, NodeId>,
+    /// What a component made by [`super::component_with`] was built from.
+    inputs: HashMap<ScopeId, Box<dyn Any>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -194,6 +196,22 @@ impl HostShared {
     /// Record the builder closure of a component scope.
     pub(super) fn register(&self, scope: ScopeId, builder: ComponentBuilder) {
         self.reg.borrow_mut().builders.insert(scope, builder);
+    }
+
+    /// Ask `f` about the inputs `scope` was built from; false without any.
+    pub(super) fn with_inputs<T: 'static>(
+        &self,
+        scope: ScopeId,
+        f: impl FnOnce(&T) -> bool,
+    ) -> bool {
+        let reg = self.reg.borrow();
+        let inputs = reg.inputs.get(&scope).and_then(|i| i.downcast_ref());
+        inputs.is_some_and(f)
+    }
+
+    pub(super) fn remember_inputs<T: 'static>(&self, scope: ScopeId, inputs: T) {
+        let mut reg = self.reg.borrow_mut();
+        reg.inputs.insert(scope, Box::new(inputs));
     }
 }
 
@@ -1205,10 +1223,18 @@ impl AppRuntime {
             }
         }?;
 
-        let stats = reconcile_children(&mut self.tree, anchor, std::slice::from_ref(&view));
+        let mut stats = reconcile_children(&mut self.tree, anchor, std::slice::from_ref(&view));
         // Component anchor nodes inside this subtree may have just been created
         // or replaced; the map is refreshed from the real tree, never guessed.
         self.refresh_anchors(anchor);
+        // A component that was up to date but moved to another place in the
+        // tree has a new, empty node there.
+        for node in self.tree.take_unfilled() {
+            let content = self.tree.node_ref::<ComponentBox>(node).map(|c| c.scope);
+            if let Some(more) = content.and_then(|scope| self.rebuild_scope(scope)) {
+                stats.merge(more);
+            }
+        }
         Some(stats)
     }
 
@@ -1234,6 +1260,7 @@ impl AppRuntime {
         let rt = &self.host.runtime;
         let mut reg = self.host.reg.borrow_mut();
         reg.builders.retain(|s, _| rt.is_scope_alive(*s));
+        reg.inputs.retain(|s, _| rt.is_scope_alive(*s));
         reg.anchors
             .retain(|s, id| rt.is_scope_alive(*s) && self.tree.contains(*id));
     }

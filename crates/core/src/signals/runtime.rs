@@ -241,6 +241,9 @@ struct ScopeSlot {
     /// Signals read during the last build — this is the dependency tracking.
     deps: Vec<SignalId>,
     dirty: bool,
+    /// Dirty as well, but left to the rebuild of a scope around it; nothing in
+    /// between may be taken for up to date.
+    waiting: bool,
     building: bool,
     /// Children from the previous build not yet matched (key reconciliation).
     old_children: HashMap<Key, ScopeId>,
@@ -263,6 +266,7 @@ impl ScopeSlot {
             hook_cursor: 0,
             deps: Vec::new(),
             dirty: false,
+            waiting: false,
             building: false,
             old_children: HashMap::new(),
             new_children: Vec::new(),
@@ -338,6 +342,7 @@ impl State {
             slot.depth = depth;
             slot.key = key;
             slot.dirty = false;
+            slot.waiting = false;
             slot.building = false;
             slot.hook_cursor = 0;
             return ScopeId {
@@ -608,6 +613,7 @@ impl Runtime {
         );
         slot.building = true;
         slot.dirty = false;
+        slot.waiting = false;
         slot.hook_cursor = 0;
         let deps = std::mem::take(&mut slot.deps);
         let children = std::mem::take(&mut slot.children);
@@ -679,6 +685,30 @@ impl Runtime {
             slot.new_children.push(child);
         }
         child
+    }
+
+    /// The child keyed `key` from the last build of `parent`, which is being
+    /// built again.
+    pub(crate) fn known_child(&self, parent: ScopeId, key: &Key) -> Option<ScopeId> {
+        let st = self.inner.state.borrow();
+        st.scope(parent)?.old_children.get(key).copied()
+    }
+
+    /// Keep the child keyed `key` without building it. Refused when it, or
+    /// anything in it, has to be rebuilt.
+    pub(crate) fn keep_child(&self, parent: ScopeId, key: &Key) -> bool {
+        fn clean(st: &State, id: ScopeId) -> bool {
+            st.scope(id)
+                .is_some_and(|s| !s.dirty && !s.waiting && s.children.iter().all(|c| clean(st, *c)))
+        }
+        let Some(child) = self.known_child(parent, key) else {
+            return false;
+        };
+        if !clean(&self.inner.state.borrow(), child) {
+            return false;
+        }
+        self.reconcile_child(parent, key.clone());
+        true
     }
 
     // -- hooks -------------------------------------------------------------
@@ -921,9 +951,8 @@ impl Runtime {
     /// cleared — the caller must actually rebuild what it gets back.
     ///
     /// A consequence of the pruning contract: **rebuilding a scope must re-enter
-    /// every child it keeps** (via [`super::scope`]). As long as that holds,
-    /// child memoization can be added later — but a memoized child must not be
-    /// skipped while its ancestor is dirty.
+    /// every child it keeps** (via [`super::scope`]), or keep it as it is after
+    /// making sure that nothing in it is dirty ([`Runtime::keep_child`]).
     ///
     /// A pitfall worth knowing: writing a signal that is read by the scope
     /// currently building marks that scope dirty again, and the next frame keeps
@@ -947,6 +976,9 @@ impl Runtime {
             let mut up = st.scope(id).and_then(|s| s.parent);
             while let Some(a) = up {
                 if set.contains(&a) {
+                    if let Some(slot) = st.scope_mut(id) {
+                        slot.waiting = true;
+                    }
                     continue 'candidate;
                 }
                 up = st.scope(a).and_then(|s| s.parent);

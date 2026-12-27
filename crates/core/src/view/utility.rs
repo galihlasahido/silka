@@ -105,6 +105,17 @@ thread_local! {
     /// Where that theme came from, when it came from the application's own
     /// signal. Resolving a token during a build then counts as reading it.
     static THEME_SOURCE: Cell<Option<Signal<Theme>>> = const { Cell::new(None) };
+
+    /// True inside a [`with_theme`] that a component put around a part of what
+    /// it builds.
+    static THEME_PINNED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The theme that a component made now has to keep when it is rebuilt alone.
+pub(crate) fn pinned_theme() -> Option<Theme> {
+    THEME_PINNED
+        .get()
+        .then(|| ACTIVE_THEME.with(|t| *t.borrow()))
 }
 
 /// Subscribe the component being built to the ambient theme.
@@ -180,29 +191,55 @@ pub fn active_theme() -> Theme {
 /// `Signal<Theme>` ([`crate::app::Env`]) is what marks the readers dirty; every
 /// component that resolves a token is one, whether or not it names the theme.
 /// A theme installed here by hand has no signal, so nothing follows it.
+///
+/// Inside the build of a component it gives a part of the window a theme of its
+/// own. Components made in `f` keep it when they are later rebuilt alone:
+///
+/// ```
+/// use silka_core::app::{app, component};
+/// use silka_core::view::{active_theme, column, fixed, with_theme, View};
+/// use silka_theme::{Appearance, Theme};
+///
+/// let mut ui = app(|_cx| {
+///     with_theme(Theme::cupertino(Appearance::Dark), || {
+///         View::from(column([component("preview", |_cx| {
+///             assert!(active_theme().appearance.is_dark());
+///             fixed(10.0, 10.0).into()
+///         })]))
+///     })
+/// });
+/// ui.frame();
+/// ```
 pub fn with_theme<R>(theme: Theme, f: impl FnOnce() -> R) -> R {
-    install(theme, None, f)
+    install(theme, None, crate::signals::current_scope().is_some(), f)
 }
 
 /// [`with_theme`] for the application's own signal: components that resolve a
 /// token inside `f` are rebuilt when it changes.
 pub(crate) fn with_theme_signal<R>(source: Signal<Theme>, f: impl FnOnce() -> R) -> R {
-    install(source.peek(), Some(source), f)
+    install(source.peek(), Some(source), false, f)
 }
 
-fn install<R>(theme: Theme, source: Option<Signal<Theme>>, f: impl FnOnce() -> R) -> R {
-    struct Restore(Theme, Option<Signal<Theme>>);
+fn install<R>(
+    theme: Theme,
+    source: Option<Signal<Theme>>,
+    pinned: bool,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct Restore(Theme, Option<Signal<Theme>>, bool);
 
     impl Drop for Restore {
         fn drop(&mut self) {
             ACTIVE_THEME.with(|t| *t.borrow_mut() = self.0);
             THEME_SOURCE.set(self.1);
+            THEME_PINNED.set(self.2);
         }
     }
 
     let _restore = Restore(
         ACTIVE_THEME.with(|t| t.replace(theme)),
         THEME_SOURCE.replace(source),
+        THEME_PINNED.replace(pinned),
     );
     f()
 }

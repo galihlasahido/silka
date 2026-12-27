@@ -77,8 +77,8 @@ use crate::scheduler::Dirty;
 use crate::tree::{NodeId, RenderTree};
 
 use super::event::{
-    Event, FocusEvent, ImeEvent, KeyEvent, Modifiers, NamedKey, PointerButton, PointerEvent,
-    PointerId, PointerPhase, ScrollEvent,
+    Event, FocusEvent, ImeEvent, KeyEvent, MagnifyEvent, Modifiers, NamedKey, PointerButton,
+    PointerEvent, PointerId, PointerPhase, ScrollEvent,
 };
 use super::focus::{FocusChange, FocusDirection, FocusManager};
 use super::hit::{hit_test, hit_test_scroll, HitEntry, HitTestResult};
@@ -678,6 +678,7 @@ impl InputRouter {
         match event {
             Event::Pointer(e) => self.pointer(tree, e),
             Event::Scroll(e) => self.scroll(tree, e),
+            Event::Magnify(e) => self.magnify(tree, e),
             Event::Key(e) => self.key(tree, e),
             Event::Ime(e) => self.ime_event(tree, e),
             // Focus events are born in the router, never injected from outside.
@@ -823,9 +824,26 @@ impl InputRouter {
     fn scroll(&mut self, tree: &mut RenderTree, event: &ScrollEvent) -> Response {
         self.modifiers = event.modifiers;
         let mut out = Response::default();
-        let route = hit_test_scroll(tree, event.position).path().to_vec();
+        // With Command held it asks for a zoom, which is not for content that
+        // merely scrolls inside something being edited.
+        let route = if event.modifiers.contains(Modifiers::COMMAND) {
+            hit_test(tree, event.position)
+        } else {
+            hit_test_scroll(tree, event.position)
+        };
+        let route = route.path().to_vec();
         let mut sink = Sink::default();
         out.handled = self.send(tree, &route, &Event::Scroll(event.clone()), &mut sink);
+        self.apply(tree, sink, None, &mut out);
+        out
+    }
+
+    fn magnify(&mut self, tree: &mut RenderTree, event: &MagnifyEvent) -> Response {
+        self.modifiers = event.modifiers;
+        let mut out = Response::default();
+        let route = hit_test(tree, event.position).path().to_vec();
+        let mut sink = Sink::default();
+        out.handled = self.send(tree, &route, &Event::Magnify(*event), &mut sink);
         self.apply(tree, sink, None, &mut out);
         out
     }

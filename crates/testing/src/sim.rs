@@ -86,8 +86,8 @@ use silka_core::access::AccessTree;
 use silka_core::animation::Tick;
 use silka_core::app::{AppRuntime, BuildCtx, FrameReport, ScaleFactor};
 use silka_core::input::{
-    Buttons, Event, KeyCode, KeyEvent, Modifiers, NamedKey, PointerButton, PointerEvent,
-    PointerPhase, Response, ScrollDelta, ScrollEvent, ScrollPhase,
+    Buttons, Event, KeyCode, KeyEvent, MagnifyEvent, Modifiers, NamedKey, PointerButton,
+    PointerEvent, PointerPhase, Response, ScrollDelta, ScrollEvent, ScrollPhase,
 };
 use silka_core::scheduler::Dirty;
 use silka_core::signals::Signal;
@@ -462,6 +462,20 @@ impl Simulator {
     /// A mouse-wheel scroll in logical points.
     pub fn scroll_by(&mut self, x: f32, y: f32) -> &mut Self {
         self.scroll(ScrollDelta::Points { x, y }, ScrollPhase::Wheel)
+    }
+
+    /// One step of a pinch at the current pointer position: 0.1 for a tenth
+    /// larger, -0.1 for a tenth smaller.
+    pub fn pinch(&mut self, delta: f32) -> &mut Self {
+        self.clock += self.gap;
+        let event = MagnifyEvent {
+            position: self.position,
+            delta,
+            modifiers: self.modifiers,
+            time: self.clock,
+        };
+        self.last = self.ui.dispatch(&Event::Magnify(event));
+        self
     }
 
     fn pointer(&mut self, phase: PointerPhase, button: Option<PointerButton>) {

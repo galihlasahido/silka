@@ -80,7 +80,7 @@ use silka_core::tree::{
 use silka_core::view::{Builder, View, ViewNode};
 use silka_paint::{Color, Corners, GlyphRun, Insets, Point, Quad, Rect, Size};
 use silka_text::{Caret, Movement, TextConstraints, TextEdit, TextLayout, TextStyle};
-use silka_theme::{ControlToken, SpaceToken, Theme};
+use silka_theme::{ColorToken, ControlToken, SpaceToken, Theme, Token};
 
 // Referenced by the doc links below rather than by code: the height now comes
 // from `ControlToken::Md`, and `hit_target_of` is what applies the 44pt floor.
@@ -1354,10 +1354,19 @@ impl ViewNode for TextFieldProps {
             n.masked = self.masked;
             dirty |= Dirty::LAYOUT | Dirty::PAINT;
         }
-        if n.corners != self.corners
-            || n.color != self.color
+        // The glyphs carry their colour and are made during layout, so a new
+        // colour needs one although nothing moves.
+        if n.color != self.color
             || n.placeholder_color != self.placeholder_color
             || n.disabled_color != self.disabled_color
+        {
+            n.color = self.color;
+            n.placeholder_color = self.placeholder_color;
+            n.disabled_color = self.disabled_color;
+            n.shaped_scale = f32::NAN;
+            dirty |= Dirty::LAYOUT | Dirty::PAINT;
+        }
+        if n.corners != self.corners
             || n.selection_color != self.selection_color
             || n.caret_color != self.caret_color
             || n.background != self.background
@@ -1370,9 +1379,6 @@ impl ViewNode for TextFieldProps {
             || n.focus_ring != self.focus_ring
         {
             n.corners = self.corners;
-            n.color = self.color;
-            n.placeholder_color = self.placeholder_color;
-            n.disabled_color = self.disabled_color;
             n.selection_color = self.selection_color;
             n.caret_color = self.caret_color;
             n.background = self.background;
@@ -1383,9 +1389,6 @@ impl ViewNode for TextFieldProps {
             n.border_focus_color = self.border_focus_color;
             n.frameless = self.frameless;
             n.focus_ring = self.focus_ring;
-            // Text color follows the node's color: the run must be
-            // re-rasterized.
-            n.shaped_scale = f32::NAN;
             dirty |= Dirty::PAINT;
         }
         if n.label != self.label {
@@ -1407,7 +1410,8 @@ impl ViewNode for TextFieldProps {
                 n.hover_t.jump_to(0.0);
                 n.focus_t.jump_to(0.0);
             }
-            dirty |= Dirty::PAINT;
+            n.shaped_scale = f32::NAN;
+            dirty |= Dirty::LAYOUT | Dirty::PAINT;
         }
         if n.fonts != self.fonts {
             n.fonts = self.fonts.clone();
@@ -1600,6 +1604,17 @@ impl TextField {
     pub fn placeholder(self, placeholder: impl Into<String>) -> Self {
         let p = placeholder.into();
         self.map(move |x| x.placeholder = p)
+    }
+
+    /// The colour of the hint, instead of the theme's faintest text colour.
+    pub fn placeholder_color(self, token: ColorToken) -> Self {
+        let color = token.resolve(&crate::active_theme());
+        self.placeholder_color_raw(color)
+    }
+
+    /// [`TextField::placeholder_color`] for a colour that is not in the theme.
+    pub fn placeholder_color_raw(self, color: Color) -> Self {
+        self.map(|p| p.placeholder_color = color)
     }
 
     /// The name a screen reader reads out (§3.8) — the visual `label`'s twin.

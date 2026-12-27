@@ -851,6 +851,54 @@ impl ImeEvent {
 }
 
 // ---------------------------------------------------------------------------
+// Magnify
+// ---------------------------------------------------------------------------
+
+/// One step of a pinch on a trackpad.
+///
+/// It goes to the innermost node under the pointer first, like a scroll. macOS
+/// sends it; on other systems [`ScrollEvent`] with
+/// [`Modifiers::COMMAND`] is the usual way to ask for the same thing, so a view
+/// that zooms should answer both.
+///
+/// ```
+/// use std::time::Duration;
+/// use silka_core::input::{MagnifyEvent, Modifiers};
+/// use silka_paint::Point;
+///
+/// let step = MagnifyEvent {
+///     position: Point::ZERO,
+///     delta: 0.1,
+///     modifiers: Modifiers::NONE,
+///     time: Duration::ZERO,
+/// };
+/// let zoom = 1.0 * step.factor();
+/// assert!((zoom - 1.1).abs() < 1e-5);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MagnifyEvent {
+    /// The pointer, in window points: what is under it should stay there.
+    pub position: Point,
+    /// How much larger, as a part of the size now; negative for smaller.
+    pub delta: f32,
+    /// Modifiers held.
+    pub modifiers: Modifiers,
+    /// Event time, on the same clock as every other event.
+    pub time: Duration,
+}
+
+impl MagnifyEvent {
+    /// The number to multiply the zoom by; always positive.
+    pub fn factor(&self) -> f32 {
+        if self.delta.is_finite() {
+            (1.0 + self.delta).max(0.1)
+        } else {
+            1.0
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Focus
 // ---------------------------------------------------------------------------
 
@@ -903,6 +951,8 @@ pub enum Event {
     Pointer(PointerEvent),
     /// Scroll.
     Scroll(ScrollEvent),
+    /// Two fingers moving apart or together on a trackpad.
+    Magnify(MagnifyEvent),
     /// Keyboard.
     Key(KeyEvent),
     /// IME composition.
@@ -918,6 +968,7 @@ impl Event {
         match self {
             Event::Pointer(e) => Some(e.position),
             Event::Scroll(e) => Some(e.position),
+            Event::Magnify(e) => Some(e.position),
             _ => None,
         }
     }
@@ -927,6 +978,7 @@ impl Event {
         match self {
             Event::Pointer(e) => Some(e.time),
             Event::Scroll(e) => Some(e.time),
+            Event::Magnify(e) => Some(e.time),
             Event::Key(e) => Some(e.time),
             _ => None,
         }
@@ -942,6 +994,12 @@ impl From<PointerEvent> for Event {
 impl From<ScrollEvent> for Event {
     fn from(e: ScrollEvent) -> Self {
         Event::Scroll(e)
+    }
+}
+
+impl From<MagnifyEvent> for Event {
+    fn from(e: MagnifyEvent) -> Self {
+        Event::Magnify(e)
     }
 }
 

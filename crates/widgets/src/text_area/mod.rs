@@ -91,7 +91,7 @@ use silka_core::tree::{FocusRing, NodeId, RenderNode, RenderTree};
 use silka_core::view::{Builder, View, ViewNode};
 use silka_paint::{Color, Corners, Insets};
 use silka_text::TextStyle;
-use silka_theme::{SpaceToken, Theme};
+use silka_theme::{ColorToken, SpaceToken, Theme, Token};
 
 use crate::button::MIN_HIT_TARGET;
 use crate::editing::TextCallback;
@@ -233,13 +233,18 @@ impl ViewNode for TextAreaBodyProps {
         }
         if n.colors != self.colors {
             // The text colour is baked into the rasterized run, so the glyphs
-            // have to be produced again — not merely re-drawn.
+            // have to be produced again — not merely re-drawn. That happens in
+            // layout.
             n.set_colors(self.colors);
-            dirty |= Dirty::PAINT;
+            dirty |= Dirty::LAYOUT | Dirty::PAINT;
         }
         if n.label != self.label {
             n.label.clone_from(&self.label);
             dirty |= Dirty::PAINT;
+        }
+        if n.disabled != self.disabled {
+            n.invalidate_shape();
+            dirty |= Dirty::LAYOUT;
         }
         if n.disabled != self.disabled || n.read_only != self.read_only || n.tab != self.tab {
             n.disabled = self.disabled;
@@ -530,6 +535,17 @@ impl TextArea {
     pub fn placeholder(self, placeholder: impl Into<String>) -> Self {
         let p = placeholder.into();
         self.map(move |x| x.body.placeholder = p)
+    }
+
+    /// The colour of the hint, instead of the theme's faintest text colour.
+    pub fn placeholder_color(self, token: ColorToken) -> Self {
+        let color = token.resolve(&crate::ambient::active_theme());
+        self.placeholder_color_raw(color)
+    }
+
+    /// [`TextArea::placeholder_color`] for a colour that is not in the theme.
+    pub fn placeholder_color_raw(self, color: Color) -> Self {
+        self.map(move |x| x.body.colors.placeholder = color)
     }
 
     /// The name a screen reader announces (§3.8) — the visual label's twin.

@@ -127,8 +127,9 @@ impl AccessTree {
 
         // Iterative DFS: children are pushed in reverse so that the pop order
         // comes back out in paint order.
-        let mut stack: Vec<(NodeId, Option<NodeId>)> = vec![(root, None)];
-        while let Some((id, parent)) = stack.pop() {
+        // The third number is the node that takes the input of this one, if any.
+        let mut stack: Vec<(NodeId, Option<NodeId>, Option<NodeId>)> = vec![(root, None, None)];
+        while let Some((id, parent, taken_by)) = stack.pop() {
             let Some(render) = tree.render(id) else {
                 continue;
             };
@@ -150,6 +151,16 @@ impl AccessTree {
                 continue;
             }
 
+            // Content that cannot be operated must not be offered as if it could:
+            // activating it through a screen reader would go around the node in
+            // charge. That one says what remains to be told, usually nothing.
+            if let Some(taker) = taken_by.and_then(|t| tree.render(t)) {
+                node.actions = AccessActions::NONE;
+                if !taker.intercepted_access(tree, id, &mut node) {
+                    continue;
+                }
+            }
+
             index.insert(id, entries.len());
             entries.push(AccessEntry {
                 id,
@@ -158,13 +169,9 @@ impl AccessTree {
                 bounds: tree.bounds(id),
                 children: Vec::new(),
             });
-            // Content that cannot be operated must not be offered: activating it
-            // through a screen reader would go around the node in charge.
-            if render.intercepts_input() {
-                continue;
-            }
+            let taken_by = taken_by.or(render.intercepts_input().then_some(id));
             for child in tree.children(id).iter().rev() {
-                stack.push((*child, Some(id)));
+                stack.push((*child, Some(id), taken_by));
             }
         }
 

@@ -4,15 +4,19 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use silka::core::input::{DragPhase, KeyCode, NamedKey, PointerButton};
-use silka::core::tree::{Axis, ViewTag};
-use silka::core::view::fixed;
-use silka::paint::{Point, Size};
+use silka::core::access::{
+    AccessAction, AccessActionRequest, AccessActions, AccessNode, AccessRole,
+};
+use silka::core::input::{DragPhase, Event, EventCtx, KeyCode, Modifiers, NamedKey, PointerButton};
+use silka::core::scheduler::Dirty;
+use silka::core::tree::{Axis, LayoutCtx, RenderNode, ViewTag};
+use silka::core::view::{active_theme, fixed, with_theme, Builder, ViewNode};
+use silka::paint::{Point, Rect, Size};
 use silka::prelude::*;
 use silka::testing::Simulator;
 use silka::widgets::{
-    selected, use_surface_handle, DragState, DropPhase, Insertion, ResizeHandle, SurfaceHandle,
-    SurfacePhase, SurfacePointer, SurfaceResize,
+    selected, use_surface_handle, DragState, DropPhase, Insertion, ResizeHandle, ScrollHandle,
+    SurfaceHandle, SurfaceMarks, SurfacePhase, SurfacePointer, SurfaceResize, TextBox,
 };
 
 type Log<T> = Rc<RefCell<Vec<T>>>;
@@ -149,8 +153,227 @@ fn switched_off_the_content_works_and_switching_on_takes_the_focus_away() {
     ui.click(edit).settle();
     ui.click(middle(&seen, "name")).type_text("c").settle();
     assert_eq!(*seen.typed.borrow(), "ab");
-    assert!(!ui.has_label("Save"), "not offered to a screen reader");
     assert!(ui.has_label("Design surface"));
+}
+
+#[test]
+fn a_screen_reader_hears_the_content_and_can_only_select_in_it() {
+    let seen = Seen::default();
+    let ui = editor(&seen, 1.0, true);
+    let access = ui.access_tree();
+    let save = access.find_label("Save").expect("the button is read out");
+    assert_eq!(save.node.role, AccessRole::Button);
+    assert_eq!(save.node.actions, AccessActions::CLICK);
+    let name = access.find_label("Name").expect("the field is read out");
+    assert_eq!(name.node.actions, AccessActions::CLICK, "no typing into it");
+    let empty = access.entries().iter().find(|e| e.node.selected.is_some());
+    let rect = seen.handle.window_rect("empty").unwrap();
+    assert_eq!(empty.expect("the selected one says so").bounds, rect);
+
+    // Activating it is a click, and the button does nothing of its own.
+    let request = AccessActionRequest {
+        target: save.id,
+        action: AccessAction::Click,
+        value: None,
+    };
+    assert!(silka::widgets::design_surface::apply_access_action(
+        ui.tree(),
+        &request
+    ));
+    assert_eq!(seen.phases(), [SurfacePhase::Down, SurfacePhase::Up]);
+    assert_eq!(seen.last_tags(), ["save", "page"]);
+    assert_eq!(*seen.presses.borrow(), 0);
+}
+
+#[test]
+fn a_press_tells_which_part_was_hit() {
+    let seen = Seen::default();
+    let s = seen.clone();
+    let mut ui = app("Parts").test(move |_| {
+        let log = s.pointer.clone();
+        let two = row([button("One"), button("Two")]).spacing(20.0);
+        design_surface(design_node("both", two))
+            .zoom(1.5)
+            .handle(&s.handle)
+            .on_pointer(move |e| log.borrow_mut().push(e.clone()))
+            .into()
+    });
+    let two = ui.require_center("Two");
+    ui.click(two);
+    let log = seen.pointer.borrow();
+    let down = log.iter().find(|e| e.phase == SurfacePhase::Down).unwrap();
+    let part = down.part.as_ref().expect("a button was pressed");
+    assert_eq!(
+        (part.role, part.label.as_str()),
+        (AccessRole::Button, "Two")
+    );
+}
+
+#[test]
+fn new_marks_leave_the_content_alone() {
+    let builds = Rc::new(RefCell::new(0));
+    let count = builds.clone();
+    let handle = SurfaceHandle::new();
+    let h = handle.clone();
+    let mut ui = app("Marks").test(move |_| {
+        let selection = use_signal(|| None::<ViewTag>);
+        let count = count.clone();
+        let content = component("content", move |_| {
+            *count.borrow_mut() += 1;
+            design_node("box", fixed(80.0, 40.0))
+        });
+        design_surface(content)
+            .handle(&h)
+            .marks(move || {
+                SurfaceMarks::new()
+                    .selection(selection.get().map(|t| selected(t).resizable(true)))
+                    .band(Some(Rect::new(0.0, 0.0, 10.0, 10.0)))
+            })
+            .on_pointer(move |e| {
+                if e.phase == SurfacePhase::Down {
+                    selection.set(e.innermost().cloned());
+                }
+            })
+            .into()
+    });
+    let before = ui.scene().len();
+    ui.click(handle.window_rect("box").unwrap().center())
+        .settle();
+    assert!(ui.scene().len() >= before + 8, "handles are drawn");
+    assert_eq!(*builds.borrow(), 1, "the content was built once");
+}
+
+#[test]
+fn a_double_click_on_a_handle_asks_for_a_fitting_size() {
+    let fits: Log<(String, ResizeHandle)> = Log::default();
+    let (log, handle) = (fits.clone(), SurfaceHandle::new());
+    let h = handle.clone();
+    let mut ui = app("Fit").test(move |_| {
+        let log = log.clone();
+        design_surface(row([design_node("box", fixed(80.0, 40.0))]))
+            .handle(&h)
+            .selection([selected("box").resizable(true)])
+            .on_resize(|_| {})
+            .on_fit(move |tag, handle| log.borrow_mut().push((tag.to_string(), handle)))
+            .into()
+    });
+    let r = handle.window_rect("box").unwrap();
+    ui.double_click(Point::new(r.max_x(), r.center().y));
+    assert_eq!(*fits.borrow(), [("box".to_string(), ResizeHandle::Right)]);
+}
+
+/// Takes a pinch, and a scroll with Command held.
+#[derive(Clone)]
+struct Zoomer(Log<&'static str>);
+
+impl RenderNode for Zoomer {
+    fn layout(&mut self, ctx: &mut LayoutCtx<'_>, constraints: BoxConstraints) -> Size {
+        let child = ctx.child(0);
+        ctx.layout_child(child, constraints)
+    }
+
+    fn access(&self, node: &mut AccessNode) {
+        node.role = AccessRole::Container;
+    }
+
+    fn event(&mut self, _: &mut EventCtx<'_>, event: &Event) {
+        match event {
+            Event::Magnify(_) => self.0.borrow_mut().push("pinch"),
+            Event::Scroll(e) if e.modifiers.contains(Modifiers::COMMAND) => {
+                self.0.borrow_mut().push("command");
+            }
+            Event::Scroll(_) => self.0.borrow_mut().push("scroll"),
+            _ => {}
+        }
+    }
+}
+
+impl ViewNode for Zoomer {
+    fn build(&self) -> Box<dyn RenderNode> {
+        Box::new(self.clone())
+    }
+
+    fn update(&self, _: &mut dyn RenderNode) -> Dirty {
+        Dirty::NONE
+    }
+}
+
+#[test]
+fn a_zoom_goes_past_content_that_scrolls() {
+    let heard: Log<&'static str> = Log::default();
+    let log = heard.clone();
+    let mut ui = app("Zoom").test(move |_| {
+        let page = design_surface(scroll_view(fixed(300.0, 4000.0)));
+        Builder::new(Zoomer(log.clone())).child(page).into()
+    });
+    ui.move_to(Point::new(100.0, 100.0)).scroll_by(0.0, -40.0);
+    assert!(heard.borrow().is_empty(), "the content scrolled");
+    ui.pinch(0.1);
+    ui.set_modifiers(Modifiers::COMMAND).scroll_by(0.0, 40.0);
+    assert_eq!(*heard.borrow(), ["pinch", "command"]);
+}
+
+#[test]
+fn a_scroll_view_moves_together_with_growing_content() {
+    let handle = ScrollHandle::new();
+    let (h, grow) = (handle.clone(), Rc::new(RefCell::new(None)));
+    let give = grow.clone();
+    let mut ui = app("Scroll").test(move |_| {
+        let height = use_signal(|| 100.0);
+        *give.borrow_mut() = Some(height);
+        scroll_view(fixed(300.0, height.get())).handle(&h).into()
+    });
+    assert_eq!(handle.offset(), 0.0);
+    handle.jump_to(700.0);
+    grow.borrow().unwrap().set(4000.0);
+    ui.frame();
+    assert_eq!((handle.offset(), handle.content()), (700.0, 4000.0));
+}
+
+#[test]
+fn a_part_with_its_own_theme_keeps_it_when_only_it_is_rebuilt() {
+    let seen: Log<bool> = Log::default();
+    let (log, poke) = (seen.clone(), Rc::new(RefCell::new(None)));
+    let give = poke.clone();
+    let mut ui = app("Themes").test(move |_| {
+        let (log, give) = (log.clone(), give.clone());
+        with_theme(Theme::cupertino(Appearance::Dark), || {
+            let inner = component("inner", move |_| {
+                let count = use_signal(|| 0);
+                *give.borrow_mut() = Some(count);
+                let _ = count.get();
+                log.borrow_mut().push(active_theme().appearance.is_dark());
+                fixed(10.0, 10.0).into()
+            });
+            column([inner]).into()
+        })
+    });
+    poke.borrow().unwrap().set(1);
+    ui.frame();
+    assert_eq!(*seen.borrow(), [true, true]);
+}
+
+#[test]
+fn a_line_that_does_not_fit_ends_with_an_ellipsis() {
+    let words = "Quarterly report for the board of directors";
+    let mut ui = app("Text").test(move |_| {
+        let width = use_signal(|| 100.0);
+        column([
+            View::from(text(words).single_line().max_width(width.get())),
+            button("Wide").on_press(move || width.set(700.0)).into(),
+        ])
+        .into()
+    });
+    let shown = |ui: &Simulator| {
+        let id = ui.access_tree().find_label(words).expect("read in full").id;
+        let node = ui.tree().node_ref::<TextBox>(id).unwrap();
+        (node.is_shortened(), node.glyph_count())
+    };
+    let (cut, few) = shown(&ui);
+    assert!(cut);
+    ui.click_label("Wide").settle();
+    let (cut, all) = shown(&ui);
+    assert!(!cut && all > few);
 }
 
 #[test]

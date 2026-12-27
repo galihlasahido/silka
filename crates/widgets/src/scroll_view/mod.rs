@@ -75,6 +75,7 @@
 //! available is to pad the content by [`ScrollbarStyle::hit_width`] on the
 //! scrollbar side.
 
+mod handle;
 pub mod physics;
 #[cfg(test)]
 mod tests;
@@ -100,6 +101,7 @@ use silka_theme::Theme;
 
 use crate::button::MIN_HIT_TARGET;
 
+pub use handle::{use_scroll_handle, ScrollHandle};
 pub use physics::{Thumb, RUBBER_BAND};
 
 /// How long to stay idle before the overlay scrollbar fades out (macOS habit).
@@ -295,6 +297,9 @@ pub struct ScrollView {
     /// container's content starts at the trailing edge too: see
     /// [`ScrollView::is_mirrored`].
     direction: TextDirection,
+    /// The application's view of this one.
+    handle: Option<ScrollHandle>,
+    asked: u64,
 }
 
 /// A **blank** node: no size, no color, no spacing.
@@ -350,6 +355,8 @@ impl Default for ScrollView {
             gesture: false,
             last_scroll: None,
             controlled: None,
+            handle: None,
+            asked: 0,
         }
     }
 }
@@ -1012,6 +1019,9 @@ impl RenderNode for ScrollView {
         // space at the bottom. What gets clamped is the **target**, not the
         // position, so a scroll already in flight stays smooth.
         let max = self.max_scroll();
+        if let Some(asked) = self.handle.as_ref().and_then(ScrollHandle::take) {
+            self.jump_to(asked);
+        }
         if !self.gesture && !self.coasting && !self.drag.is_active() {
             let destination = self.offset.target();
             let pinch = physics::clamp_scroll(destination, max);
@@ -1036,6 +1046,9 @@ impl RenderNode for ScrollView {
         // (§9.8). The two branches agree when the content fits: `size.width -
         // self.content` is zero, and both put it at the leading edge.
         let drag = -self.offset.position();
+        if let Some(handle) = &self.handle {
+            handle.tell(self.offset.position(), self.extent(), self.content);
+        }
         let offset = match self.axis {
             Axis::Vertical => Point::new(0.0, drag),
             Axis::Horizontal if self.is_mirrored() => {
@@ -1198,6 +1211,9 @@ pub struct ScrollProps {
     spring: Spring,
     motion: MotionRole,
     fill_viewport: bool,
+    handle: Option<ScrollHandle>,
+    /// How often the handle had been asked to jump when this was built.
+    asked: u64,
 }
 
 impl Decorated for ScrollProps {
@@ -1232,6 +1248,8 @@ impl ViewNode for ScrollProps {
             offset: self.spring_value(),
             travel: self.spring,
             controlled: self.scroll,
+            handle: self.handle.clone(),
+            asked: self.asked,
             fill_viewport: self.fill_viewport,
             ..ScrollView::default()
         })
@@ -1297,6 +1315,11 @@ impl ViewNode for ScrollProps {
         // the top every time some other signal changes — the classic
         // "controlled component" bug, which shows up precisely because the
         // mouse wheel owns the position too.
+        if n.handle != self.handle || n.asked != self.asked {
+            n.handle.clone_from(&self.handle);
+            n.asked = self.asked;
+            dirty |= Dirty::LAYOUT | Dirty::PAINT;
+        }
         if self.scroll != n.controlled {
             n.controlled = self.scroll;
             if let Some(v) = self.scroll {
@@ -1375,6 +1398,8 @@ pub fn scroll_view_in(theme: &Theme, child: impl Into<View>) -> ScrollBuilder {
             spring: Spring::smooth(),
             motion: MotionRole::Decorative,
             fill_viewport: false,
+            handle: None,
+            asked: 0,
         },
         child: child.into(),
     }
@@ -1425,6 +1450,15 @@ impl ScrollBuilder {
     fn map(mut self, f: impl FnOnce(&mut ScrollProps)) -> Self {
         f(&mut self.props);
         self
+    }
+
+    /// Tell `handle` where the view is scrolled to, and let it move there.
+    pub fn handle(self, handle: &ScrollHandle) -> Self {
+        let handle = handle.clone();
+        self.map(move |p| {
+            p.asked = handle.count();
+            p.handle = Some(handle);
+        })
     }
 
     /// Identity key among its siblings (§2.5).
