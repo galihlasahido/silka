@@ -66,6 +66,8 @@
 //! - Single line only; multi-line + soft wrap is `text_area`, which uses the
 //!   already-existing [`silka_text::TextEdit::multiline`].
 
+use std::rc::Rc;
+
 use silka_core::access::{
     AccessAction, AccessActionRequest, AccessActions, AccessNode, AccessRole, AccessTextSelection,
 };
@@ -127,6 +129,22 @@ pub enum ArrowKeys {
     /// list and walks it, and a field that swallowed the key first would make
     /// that impossible.
     Bubble,
+}
+
+/// What [`TextField::on_caret`] was given.
+#[derive(Clone)]
+struct CaretCallback(Rc<dyn Fn(usize)>);
+
+impl PartialEq for CaretCallback {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl core::fmt::Debug for CaretCallback {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("CaretCallback")
+    }
 }
 
 /// The render node behind a text field.
@@ -199,6 +217,7 @@ pub struct TextFieldBox {
 
     on_change: Option<TextCallback>,
     on_submit: Option<TextCallback>,
+    on_caret: Option<CaretCallback>,
 
     // -- state owned by the node (diffing never overwrites it) --
     edit: TextEdit,
@@ -210,6 +229,8 @@ pub struct TextFieldBox {
     focused: bool,
     dragging: bool,
     scroll: f32,
+    /// How much larger the text is shown than laid out ([`LayoutCtx::scale`]).
+    zoom: f32,
     size: Size,
     /// The reading direction from the last layout (§9.8, `AUDIT.md` P-6).
     ///
@@ -500,7 +521,9 @@ impl TextFieldBox {
         };
         self.run = match &self.layout {
             Some(l) => {
-                let mut run = self.fonts.with(|m| m.rasterize(l, origin, tint));
+                let mut run = self
+                    .fonts
+                    .with(|m| m.zoomed(self.zoom, |m| m.rasterize(l, origin, tint)));
                 // Contents longer than the field are clipped at the content
                 // edge, rather than running into the border.
                 run.clip = Some(view_area);
@@ -580,13 +603,21 @@ impl TextFieldBox {
         if let Some(cb) = self.on_change.clone() {
             cb.call(self.edit.text());
         }
+        self.report_caret();
         ctx.request_layout();
         self.update_ime(ctx);
+    }
+
+    fn report_caret(&self) {
+        if let Some(cb) = self.on_caret.clone() {
+            (cb.0)(self.edit.selection().focus);
+        }
     }
 
     /// After the caret/selection changed but the text did not.
     fn after_caret_changed(&mut self, ctx: &mut EventCtx<'_>) {
         self.update_geometry();
+        self.report_caret();
         ctx.request_paint();
         self.update_ime(ctx);
     }
@@ -596,14 +627,7 @@ impl TextFieldBox {
         if !self.focused || self.disabled {
             return;
         }
-        let b = ctx.bounds();
-        ctx.request_ime(Rect::from_origin_size(
-            Point::new(
-                b.origin.x + self.caret.origin.x,
-                b.origin.y + self.caret.origin.y,
-            ),
-            self.caret.size,
-        ));
+        ctx.request_ime(ctx.to_window(self.caret));
     }
 
     /// Editable at all?
@@ -812,6 +836,7 @@ impl RenderNode for TextFieldBox {
 
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, constraints: BoxConstraints) -> Size {
         self.direction = ctx.direction();
+        self.zoom = ctx.scale();
         self.ensure_shape();
         let row = self.style.line_height_px();
         let height = (row + self.padding.vertical()).max(self.min_height);
@@ -1165,6 +1190,7 @@ pub struct TextFieldProps {
 
     on_change: Option<TextCallback>,
     on_submit: Option<TextCallback>,
+    on_caret: Option<CaretCallback>,
     spring: Spring,
     frameless: bool,
     sections: Sections,
@@ -1201,6 +1227,7 @@ impl ViewNode for TextFieldProps {
             focus_ring: self.focus_ring,
             on_change: self.on_change.clone(),
             on_submit: self.on_submit.clone(),
+            on_caret: self.on_caret.clone(),
             frameless: self.frameless,
             edit,
             props_value: self.value.clone(),
@@ -1208,6 +1235,7 @@ impl ViewNode for TextFieldProps {
             focused: false,
             dragging: false,
             scroll: 0.0,
+            zoom: 1.0,
             size: Size::ZERO,
             direction: TextDirection::Ltr,
             hover_t: SpringValue::new(0.0).with_spring(self.spring),
@@ -1336,6 +1364,7 @@ impl ViewNode for TextFieldProps {
         // as `InteractiveProps::on_press`).
         n.on_change.clone_from(&self.on_change);
         n.on_submit.clone_from(&self.on_submit);
+        n.on_caret.clone_from(&self.on_caret);
         dirty
     }
 }
@@ -1474,6 +1503,7 @@ pub fn text_field_in(fonts: &Fonts, theme: &Theme, value: impl Into<String>) -> 
             focus_ring: Some(FocusRing::new(t.space(0.5), t.color.focus_ring)),
             on_change: None,
             on_submit: None,
+            on_caret: None,
             spring: Spring::snappy(),
             frameless: false,
             sections: Sections {
@@ -1549,6 +1579,16 @@ impl TextField {
     pub fn on_submit(self, f: impl Fn(&str) + 'static) -> Self {
         let cb = TextCallback::new(f);
         self.map(move |x| x.on_submit = Some(cb))
+    }
+
+    /// Called with the caret's byte index in the value whenever the user moves
+    /// it or types; after a change, right after [`TextField::on_change`].
+    ///
+    /// Together with the value it says which word is being written, for
+    /// suggestions in the middle of a formula.
+    pub fn on_caret(self, f: impl Fn(usize) + 'static) -> Self {
+        let cb = CaretCallback(Rc::new(f));
+        self.map(move |x| x.on_caret = Some(cb))
     }
 
     /// A complete text style (e.g. one already assembled from typography

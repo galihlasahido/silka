@@ -17,6 +17,8 @@ use silka_widgets::{
     active_fonts, active_images, fonts_installed, install_fonts, Fonts, TITLE_BAR_HEIGHT,
 };
 
+use crate::FileChooser;
+
 type Animator = Box<dyn FnMut(&mut RenderTree, &Tick) -> Dirty>;
 type Provide = Box<dyn FnOnce(AppRuntime) -> AppRuntime>;
 
@@ -245,7 +247,9 @@ impl App {
         let fonts = self.fonts.clone().unwrap_or_default();
         install_fonts(&fonts);
         let (window, runtime, animate) = self.assemble(build);
+        let files: FileChooser = runtime.env().expect("assemble() provides one");
         let window = window
+            .before_frame(move |ctx, _| files.serve(ctx.native()))
             .glyphs(fonts.shared())
             .images(active_images().shared());
         run_runtime(window, runtime, animate)
@@ -313,6 +317,7 @@ impl App {
             active_images().set_scale_factor(scale.get().get());
             build(cx)
         });
+        runtime = runtime.with_env(|_| FileChooser::default());
         for provide in self.provide {
             runtime = provide(runtime);
         }

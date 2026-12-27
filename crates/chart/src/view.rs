@@ -489,7 +489,7 @@ impl<T> ChartBuilder<T> {
         // A one-entry legend is noise: the title already names the series.
         let named_by_series = !matches!(
             spec.kind,
-            ChartKind::Donut | ChartKind::Candlestick | ChartKind::Gauge
+            ChartKind::Donut | ChartKind::Pie | ChartKind::Candlestick | ChartKind::Gauge
         );
         if named_by_series && self.data.series.len() < 2 {
             spec.legend = false;
@@ -830,6 +830,42 @@ pub fn donut_chart_in<T>(
     data: impl IntoIterator<Item = T>,
 ) -> ChartBuilder<T> {
     ChartBuilder::new(ChartKind::Donut, fonts, theme, data.into_iter().collect())
+}
+
+/// A pie: the parts of one whole as slices of a disc.
+///
+/// The same data as a [`donut_chart`], which also has room for the total. Keep
+/// it to a handful of parts; to compare them, use [`bar_chart`].
+///
+/// Use [`pie_chart_in`] outside a build pass.
+pub fn pie_chart<T>(data: impl IntoIterator<Item = T>) -> ChartBuilder<T> {
+    pie_chart_in(
+        &silka_widgets::active_fonts(),
+        &silka_widgets::active_theme(),
+        data,
+    )
+}
+
+/// [`pie_chart`] with an explicit engine and theme.
+///
+/// ```
+/// use silka_chart::pie_chart_in;
+/// use silka_theme::{Appearance, Theme};
+/// use silka_widgets::Fonts;
+///
+/// let (fonts, theme) = (Fonts::bundled_only(), Theme::tailwind(Appearance::Dark));
+/// let chart = pie_chart_in(&fonts, &theme, [("Rent", 60.0), ("Food", 40.0)])
+///     .x_label(|p| p.0.to_string())
+///     .y_named("Spent", |p| p.1)
+///     .legend(true);
+/// # let _ = chart;
+/// ```
+pub fn pie_chart_in<T>(
+    fonts: &Fonts,
+    theme: &Theme,
+    data: impl IntoIterator<Item = T>,
+) -> ChartBuilder<T> {
+    ChartBuilder::new(ChartKind::Pie, fonts, theme, data.into_iter().collect())
 }
 
 /// A gauge: one value on a dial, for a number whose limits everybody knows.

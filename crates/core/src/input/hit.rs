@@ -257,7 +257,19 @@ pub fn hit_test(tree: &RenderTree, point: Point) -> HitTestResult {
     let mut result = HitTestResult::new();
     let root = tree.root();
     let local = Point::new(point.x - tree.offset(root).x, point.y - tree.offset(root).y);
-    hit_node(tree, root, local, &mut result);
+    hit_node(tree, root, local, false, &mut result);
+    result
+}
+
+/// The path a scroll takes: [`hit_test`], except that content whose input is
+/// taken by an ancestor ([`RenderNode::intercepts_input`]) still counts.
+///
+/// [`RenderNode::intercepts_input`]: crate::tree::RenderNode::intercepts_input
+pub fn hit_test_scroll(tree: &RenderTree, point: Point) -> HitTestResult {
+    let mut result = HitTestResult::new();
+    let root = tree.root();
+    let local = Point::new(point.x - tree.offset(root).x, point.y - tree.offset(root).y);
+    hit_node(tree, root, local, true, &mut result);
     result
 }
 
@@ -271,10 +283,16 @@ pub fn hit_test_subtree(
     local: Point,
     result: &mut HitTestResult,
 ) -> bool {
-    hit_node(tree, node, local, result) != Outcome::Miss
+    hit_node(tree, node, local, false, result) != Outcome::Miss
 }
 
-fn hit_node(tree: &RenderTree, id: NodeId, local: Point, out: &mut HitTestResult) -> Outcome {
+fn hit_node(
+    tree: &RenderTree,
+    id: NodeId,
+    local: Point,
+    scroll: bool,
+    out: &mut HitTestResult,
+) -> Outcome {
     let Some(render) = tree.render(id) else {
         return Outcome::Miss;
     };
@@ -291,11 +309,18 @@ fn hit_node(tree: &RenderTree, id: NodeId, local: Point, out: &mut HitTestResult
     }
 
     let mut child_item = Outcome::Miss;
+    let children = if render.intercepts_input() && !scroll {
+        &[]
+    } else {
+        tree.children(id)
+    };
+    let scale = tree.child_scale(id);
+    let inner = Point::new(local.x / scale, local.y / scale);
     // Reversed: whatever is drawn last sits on top, so it wins.
-    for child in tree.children(id).iter().rev() {
+    for child in children.iter().rev() {
         let offset = tree.offset(*child);
-        let child_local = Point::new(local.x - offset.x, local.y - offset.y);
-        match hit_node(tree, *child, child_local, out) {
+        let child_local = Point::new(inner.x - offset.x, inner.y - offset.y);
+        match hit_node(tree, *child, child_local, scroll, out) {
             Outcome::Absorb => {
                 child_item = Outcome::Absorb;
                 break;

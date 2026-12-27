@@ -572,6 +572,7 @@ fn fill_glyph_run(
     };
     let color = space.encode(run.color);
     out.reserve(run.len());
+    let screen = scale;
 
     for glyph in &run.glyphs {
         // An id that has gone stale (the atlas was rebuilt when it filled up)
@@ -587,10 +588,21 @@ fn fill_glyph_run(
             continue;
         }
 
+        // Text inside a magnified view has more pixels in its bitmap than its
+        // box asks for (`TextEngine::zoomed`), and the transform makes up the
+        // difference. The bitmap's own density is then the pixel grid, moved by
+        // whatever part of a pixel the transform's translation adds.
+        let density = placed_at.region.width as f32 / glyph.bounds.size.width;
+        let zoomed = density.is_finite() && (density / screen - 1.0).abs() > 0.005;
+        let (scale, fx, fy) = match out.transforms.last() {
+            Some(t) if zoomed => (density, (t.tx * screen).fract(), (t.ty * screen).fract()),
+            _ => (screen, 0.0, 0.0),
+        };
+
         // The destination box in PHYSICAL pixels, snapped to the pixel grid:
         // its width and height are exactly the bitmap's size in the atlas.
-        let mut x0 = (glyph.bounds.min_x() * scale).round();
-        let mut y0 = (glyph.bounds.min_y() * scale).round();
+        let mut x0 = (glyph.bounds.min_x() * scale + fx).round() - fx;
+        let mut y0 = (glyph.bounds.min_y() * scale + fy).round() - fy;
         let mut x1 = x0 + placed_at.region.width as f32;
         let mut y1 = y0 + placed_at.region.height as f32;
 
@@ -1468,6 +1480,67 @@ mod tests {
         assert!((y0 - 41.0).abs() < 1e-3, "{y0}");
         assert_eq!(x0.fract(), 0.0);
         assert_eq!(y0.fract(), 0.0);
+    }
+
+    #[test]
+    fn magnified_text_keeps_its_box_and_still_meets_the_pixels() {
+        // Laid out 6.5 points wide, shown three times larger on a 2x screen: the
+        // bitmap has 39 pixels.
+        let mut atlas = FakeAtlas::new(128);
+        let id = atlas.put(2, AtlasRegion::new(0, 0, 39, 60));
+        let mut run = GlyphRun::new(Color::WHITE);
+        run.push(Glyph::new(id, Rect::new(10.3, 20.4, 6.5, 10.0)));
+        let mut s = Scene::new(Color::BLACK);
+        let t = Transform::new(3.0, 0.0, 0.0, 3.0, 5.2, 7.35);
+        s.with_transform(t, |s| {
+            s.push(run);
+        });
+
+        let i = text_instances(&s, 2.0, &atlas);
+        let [cx, cy, hw, hh] = i[0].bounds;
+        assert!((hw * 2.0 - 6.5).abs() < 1e-4 && (hh * 2.0 - 10.0).abs() < 1e-4);
+        // The centre is already on the screen; the half size is not magnified yet.
+        for (edge, at) in [
+            (cx - hw * 3.0, 10.3 * 3.0 + 5.2),
+            (cy - hh * 3.0, 20.4 * 3.0 + 7.35),
+        ] {
+            assert!((edge - at).abs() <= 0.26, "{edge} against {at}");
+            let pixel = edge * 2.0;
+            assert!((pixel - pixel.round()).abs() < 1e-2, "{pixel}");
+        }
+    }
+
+    #[test]
+    fn a_broken_zoom_factor_keeps_the_box_too() {
+        // 150 % on a 1x screen, and 50 % on a 2x one, which is a density of 1.
+        for (zoom, screen) in [(1.5_f32, 1.0_f32), (0.5, 2.0)] {
+            let mut atlas = FakeAtlas::new(128);
+            let id = atlas.put(2, AtlasRegion::new(0, 0, 12, 18));
+            let size = |texels: f32| texels / (zoom * screen);
+            let mut run = GlyphRun::new(Color::WHITE);
+            run.push(Glyph::new(
+                id,
+                Rect::new(10.0, 20.0, size(12.0), size(18.0)),
+            ));
+            let mut s = Scene::new(Color::BLACK);
+            let t = Transform::new(zoom, 0.0, 0.0, zoom, 3.3, 4.6);
+            s.with_transform(t, |s| {
+                s.push(run);
+            });
+            let i = text_instances(&s, screen, &atlas);
+            let [cx, cy, hw, hh] = i[0].bounds;
+            // As many screen pixels as the bitmap has, on the pixel grid.
+            assert!((hw * 2.0 * zoom * screen - 12.0).abs() < 1e-3);
+            assert!((hh * 2.0 * zoom * screen - 18.0).abs() < 1e-3);
+            for (edge, at) in [
+                (cx - hw * zoom, 10.0 * zoom + 3.3),
+                (cy - hh * zoom, 20.0 * zoom + 4.6),
+            ] {
+                assert!((edge - at).abs() * screen <= 0.51, "{edge} against {at}");
+                let pixel = edge * screen;
+                assert!((pixel - pixel.round()).abs() < 1e-2, "{pixel}");
+            }
+        }
     }
 
     #[test]

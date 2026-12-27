@@ -11,7 +11,7 @@
 //! rest.
 
 // The application.
-pub use crate::{app, appearance_button, navigation, scaffold, App, ThemeControl};
+pub use crate::{app, appearance_button, navigation, scaffold, App, FileChooser, ThemeControl};
 pub use silka_core::app::{component, BuildCtx};
 
 // State and background work.
@@ -19,9 +19,9 @@ pub use silka_core::signals::{use_signal, Key, Runtime, Signal};
 pub use silka_core::task::{use_resource, Load};
 
 // Layout.
-pub use silka_core::tree::{BoxConstraints, CrossAlign, MainAlign};
+pub use silka_core::tree::{BoxConstraints, CrossAlign, MainAlign, ViewTag};
 pub use silka_core::view::{
-    aspect_ratio, center, column, constrained, div, expanded, row, stack, View,
+    aspect_ratio, center, column, constrained, div, expanded, grid, row, stack, View,
 };
 pub use silka_core::{Margined, Padded, TextStyled};
 pub use silka_widgets::{divider, scroll_view, spacer, split_view, SplitSide};
@@ -34,15 +34,15 @@ pub use silka_widgets::active_theme;
 
 // Text, images and small marks.
 pub use silka_widgets::{
-    avatar, badge, icon, image, progress_bar, progress_circle, skeleton, tag, text, BadgeTone,
-    IconName,
+    avatar, badge, icon, image, progress_bar, progress_circle, skeleton, stat, tag, text,
+    BadgeTone, IconName, Trend,
 };
 
 // Controls.
 pub use silka_widgets::{
-    button, button_variant, checkbox, color_picker, combo_box, date_picker, field, form,
-    icon_button, number_field, radio, radio_group, segment, segmented_control, select, slider,
-    stepper, switch, text_area, text_field, ButtonVariant,
+    button, button_variant, checkbox, color_picker, combo_box, date_picker, field, file_field,
+    form, icon_button, number_field, radio, radio_group, segment, segmented_control, select,
+    slider, stepper, switch, text_area, text_field, ButtonVariant,
 };
 
 // Containers and navigation.
@@ -58,11 +58,18 @@ pub use silka_widgets::{
 
 // Things that float.
 pub use silka_widgets::{
-    action, alert, dialog, drawer, hover_card, menu, overlay_layer, popover, sheet, toast, toasts,
-    tooltip, use_toast_state, MenuItem, ToastTone,
+    action, alert, banner, dialog, drawer, hover_card, menu, overlay_layer, popover, sheet, toast,
+    toasts, tooltip, use_toast_state, MenuItem, MenuState, ToastTone,
+};
+
+// Drag and drop, and editing an interface instead of using it.
+pub use silka_widgets::{
+    design_node, design_surface, drag_layer, drag_source, drop_target, selected, use_drag_state,
+    use_surface_handle, DragItem, DropPhase, Insertion, SurfacePhase,
 };
 
 // Charts.
 pub use silka_chart::{
-    area_chart, bar_chart, donut_chart, gauge_chart, line_chart, scatter_chart, sparkline,
+    area_chart, bar_chart, donut_chart, gauge_chart, line_chart, pie_chart, scatter_chart,
+    sparkline,
 };

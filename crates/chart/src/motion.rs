@@ -118,11 +118,12 @@ fn place_hover(tree: &mut RenderTree, id: NodeId) {
     while let Some(node) = above {
         if tree.node_ref::<OverlayLayer>(node).is_some() {
             hover.layer_origin = tree.global_offset(node);
+            hover.layer_scale = tree.scale_of(node);
             break;
         }
         above = tree.parent(node);
     }
-    if hover.layer_origin != Point::ZERO {
+    if hover.layer_origin != Point::ZERO || hover.layer_scale != 1.0 {
         report(Some(hover));
     }
 }

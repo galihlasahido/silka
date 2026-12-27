@@ -87,9 +87,9 @@
 //!    takes no arguments, so every widget that reports a value declares its own
 //!    `Rc<dyn Fn(T)>` — `TextCallback`, the chart's hover callback, and
 //!    [`DragCallback`](silka_core::input::DragCallback).
-//! 9. **Cursor vocabulary has no diagonal resize** (`ResizeNwSe`/`ResizeNeSw`)
-//!    and no `Move`/`Grabbing` distinction for a window drag, so the four
-//!    corners borrow the horizontal arrow.
+//! 9. ~~**Cursor vocabulary has no diagonal resize.**~~ **Fixed.** The corners
+//!    borrowed the horizontal arrow; they now have `ResizeNwSe` and
+//!    `ResizeNeSw`.
 //! 10. **A flex container cannot clip.** The window's rounded corners do not
 //!     clip their content; only a viewport clips today.
 //! 11. **No "the pointer is on this node" outside the node itself.** The

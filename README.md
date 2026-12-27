@@ -90,7 +90,7 @@ smooth motion is the framework's identity, not a property of one theme.
 | `core` | Signals, arena-backed render tree, constraint layout, animation, input, accessibility |
 | `theme` | Semantic tokens and theme presets |
 | `widgets` | The component library |
-| `chart` | Line, area, bar, scatter, donut, gauge, treemap, heatmap, candlestick, and sparkline charts on the same tokens and the same overlay system |
+| `chart` | Line, area, bar, scatter, donut, pie, gauge, treemap, heatmap, candlestick, and sparkline charts on the same tokens and the same overlay system |
 | `platform` | Window shell, application lifecycle, and OS integration |
 | `dist` | Shipping: update feeds, download verification, staged installs, crash reports |
 

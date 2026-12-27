@@ -67,6 +67,11 @@ fn runtime_by_id(id: RuntimeId) -> Option<Runtime> {
     Some(Runtime { inner })
 }
 
+/// False when the signal or its whole runtime is gone.
+pub(crate) fn signal_is_alive(id: SignalId) -> bool {
+    runtime_by_id(id.rt).is_some_and(|rt| rt.is_signal_alive(id))
+}
+
 /// The runtime that owns `id`; panics if that runtime is already dead.
 pub(crate) fn runtime_of(id: SignalId) -> Runtime {
     runtime_by_id(id.rt).unwrap_or_else(|| {

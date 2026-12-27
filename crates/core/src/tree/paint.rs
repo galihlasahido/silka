@@ -251,6 +251,13 @@ impl PaintCtx<'_> {
         self.node
     }
 
+    /// The tree being painted, with every position of this frame in place.
+    ///
+    /// The node painting is missing from it; its geometry is there.
+    pub fn tree(&self) -> &RenderTree {
+        self.tree
+    }
+
     /// This node's size from the last layout.
     pub fn size(&self) -> Size {
         self.size
@@ -532,13 +539,53 @@ impl PaintCtx<'_> {
         let before = self.scene.len();
         self.scene.push(Command::PushTransform(absolute));
         let save = self.transform;
+        let clips = (self.clip, self.child_clip);
+        // The clips are used in the coordinates the contents are drawn in, so
+        // they have to be taken there: content shown at half its size reaches
+        // twice as far before it leaves the window.
+        let relative = absolute.then(save.inverse().unwrap_or(Transform::IDENTITY));
+        if let Some(back) = relative.inverse() {
+            self.clip = self.clip.map(|c| back.map_rect(c));
+            self.child_clip = self.child_clip.map(|c| back.map_rect(c));
+        }
         self.transform = absolute;
         f(self);
         self.transform = save;
+        (self.clip, self.child_clip) = clips;
         if self.scene.len() == before + 1 {
             self.scene.truncate(before);
         } else {
             self.scene.push(Command::PopTransform);
+        }
+        self
+    }
+
+    /// Draw `f`'s commands with everything outside `area` cut off.
+    ///
+    /// `area` is in **local** coordinates and only ever narrows the clip in
+    /// force. Children are clipped by [`RenderNode::clips_children`]; this is for
+    /// a node that draws over them, such as an outline that must stop at the edge
+    /// of the scroll view it is about.
+    pub fn with_clip_rect(&mut self, area: Rect, f: impl FnOnce(&mut Self)) -> &mut Self {
+        let area = area.translated(self.origin);
+        let narrowed = |clip: Option<Rect>| match clip {
+            Some(c) => area.intersect(c),
+            None => Some(area),
+        };
+        let Some(clip) = narrowed(self.clip).filter(|c| !c.size.is_empty()) else {
+            return self;
+        };
+        let children = narrowed(self.child_clip).unwrap_or_default();
+        let before = self.scene.len();
+        self.scene.push(Command::PushClip(clip));
+        let save = (self.clip, self.child_clip);
+        (self.clip, self.child_clip) = (Some(clip), Some(children));
+        f(self);
+        (self.clip, self.child_clip) = save;
+        if self.scene.len() == before + 1 {
+            self.scene.truncate(before);
+        } else {
+            self.scene.push(Command::PopClip);
         }
         self
     }

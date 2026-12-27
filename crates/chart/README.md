@@ -45,7 +45,7 @@ bar_chart_in(&fonts, &theme, data)
 
 `line_chart`, `area_chart` (overlaid or stacked), `bar_chart` (vertical or
 horizontal, grouped or stacked), `histogram`, `scatter_chart` (and bubbles),
-`candlestick_chart`, `heatmap_chart`, `donut_chart`, `treemap_chart`,
+`candlestick_chart`, `heatmap_chart`, `donut_chart`, `pie_chart`, `treemap_chart`,
 `gauge_chart` and `sparkline` — over one shared set of elements: axes
 with ticks and labels, gridlines, a legend, a hover tooltip on the overlay
 system, locale-aware number and date formatting, an empty state, and spring
@@ -68,13 +68,12 @@ single node in two passes.
 
 ## Not in v1, deliberately
 
-Zoom and pan, and annotations. Maps, Sankey and chord diagrams and pie wedges
-need filled outlines, which `silka-paint` cannot draw yet. Each is an addition to
+Zoom and pan, and annotations. Maps, Sankey and chord diagrams need filled outlines, which `silka-paint` cannot draw yet. Each is an addition to
 this crate rather than a change to it.
 
 Two kinds come with a limit. A scatter plot should have at most three series: any
 two dots can end up side by side, and the palette only keeps neighbours in slot
-order apart. A donut reads up to about six parts; past that, use a bar chart.
+order apart. A donut or a pie reads up to about six parts; past that, use a bar chart.
 A gauge shows one number in the room of a whole chart, so keep it for the one that
 matters.
 

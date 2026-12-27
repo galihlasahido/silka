@@ -31,7 +31,8 @@ use silka_chart::format::{Locale, NumberFormat};
 use silka_chart::tooltip::{tooltip_overlay, ChartHover};
 use silka_chart::{
     area_chart, bar_chart, candlestick_chart, donut_chart, gauge_chart, heatmap_chart, histogram,
-    line_chart, scatter_chart, sparkline, treemap_chart, Candle, ChartBuilder, ChartStyle, Date,
+    line_chart, pie_chart, scatter_chart, sparkline, treemap_chart, Candle, ChartBuilder,
+    ChartStyle, Date,
 };
 use silka_core::app::{BuildCtx, ScaleFactor};
 use silka_core::signals::{use_signal, Signal};
@@ -57,7 +58,7 @@ pub const BAR_NAME: &str = "Revenue per quarter";
 pub const STACK_NAME: &str = "Cost breakdown";
 
 /// The charts below the first four, in page order.
-pub const MORE_CHARTS: [&str; 12] = [
+pub const MORE_CHARTS: [&str; 13] = [
     "Energy mix",
     "Average temperature",
     "Profit and loss by region",
@@ -70,6 +71,7 @@ pub const MORE_CHARTS: [&str; 12] = [
     "Share price",
     "Processor load",
     "Storage used (GB)",
+    "Orders by channel",
 ];
 
 /// The button that regenerates the dataset.
@@ -256,6 +258,7 @@ pub fn page(cx: &BuildCtx) -> View {
         pair(shown.weight_by_height(), shown.income_and_life()),
         heading("Parts of a whole"),
         pair(shown.budget(), shown.disk_usage()),
+        shown.channels(),
         heading("One value"),
         pair(shown.processor_load(), shown.storage_used()),
         heading("Patterns"),
@@ -689,6 +692,28 @@ impl Shown {
                 .x_label(|p| p.0.to_string())
                 .y_named("Spent", |p| p.1)
                 .value_format(NumberFormat::Compact),
+        )
+    }
+
+    /// A pie of four parts, named in the legend.
+    fn channels(&self) -> View {
+        const PARTS: [(&str, f64); 4] = [
+            ("Shop", 420.0),
+            ("Website", 310.0),
+            ("Phone", 90.0),
+            ("Partners", 24.0),
+        ];
+        let rows = self.rows(PARTS.iter().enumerate().map(|(i, (name, usual))| {
+            let factor = 0.8 + random(self.seed, 2_450 + i as u64) * 0.4;
+            (*name, usual * factor)
+        }));
+        self.frame(
+            MORE_CHARTS[12],
+            pie_chart(rows)
+                .x_label(|p| p.0.to_string())
+                .y_named("Orders", |p| p.1)
+                .legend(true)
+                .value_format(NumberFormat::Fixed(0)),
         )
     }
 

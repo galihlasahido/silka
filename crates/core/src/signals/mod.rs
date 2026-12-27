@@ -205,9 +205,10 @@ impl<T: 'static> Signal<T> {
         self.id
     }
 
-    /// True while the signal is alive (its owning scope has not been dropped).
+    /// True while the signal is alive (neither its owning scope nor its runtime
+    /// has been dropped).
     pub fn is_alive(&self) -> bool {
-        runtime_of(self.id).is_signal_alive(self.id)
+        runtime::signal_is_alive(self.id)
     }
 
     /// Read by reference — **tracks** when called during a build.

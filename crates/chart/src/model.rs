@@ -124,6 +124,8 @@ pub enum ChartKind {
     Heatmap,
     /// Parts of a whole around a ring.
     Donut,
+    /// Parts of a whole as slices of a disc.
+    Pie,
     /// Parts of a whole as nested rectangles, one group per series.
     Treemap,
     /// One value on a dial that runs from a least to a most.
@@ -161,7 +163,7 @@ impl ChartKind {
     pub fn is_partition(self) -> bool {
         matches!(
             self,
-            ChartKind::Donut | ChartKind::Treemap | ChartKind::Gauge
+            ChartKind::Donut | ChartKind::Pie | ChartKind::Treemap | ChartKind::Gauge
         )
     }
 

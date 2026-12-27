@@ -261,6 +261,8 @@ pub struct ScrollView {
     expand: SpringValue<f32>,
     /// Container size from the last layout.
     viewport: Size,
+    /// No limit across the scroll axis: that side is as large as the content.
+    fits_content: bool,
     /// Content size along the scroll axis from the last layout.
     content: f32,
     /// How long there has been no scroll interaction (for auto-hide).
@@ -335,6 +337,7 @@ impl Default for ScrollView {
                 .with_spring(Spring::snappy())
                 .decorative(),
             viewport: Size::ZERO,
+            fits_content: false,
             content: 0.0,
             idle: Duration::ZERO,
             focused: false,
@@ -366,6 +369,11 @@ fn default_offset_spring(spring: Spring) -> SpringValue<f32> {
 }
 
 impl ScrollView {
+    /// The direction it scrolls in.
+    pub fn axis(&self) -> Axis {
+        self.axis
+    }
+
     /// The current scroll position, logical points. May fall outside `0..=max`
     /// while the content is stretched (rubber band).
     pub fn offset(&self) -> f32 {
@@ -916,7 +924,7 @@ impl ScrollView {
 
 impl RenderNode for ScrollView {
     fn is_relayout_boundary(&self) -> bool {
-        true
+        !self.fits_content
     }
 
     fn clips_children(&self) -> bool {
@@ -934,7 +942,7 @@ impl RenderNode for ScrollView {
             "scroll_view {:?} was given an unbounded scroll axis — put a size constraint above it",
             self.axis
         );
-        let size = Size::new(
+        let mut size = Size::new(
             if constraints.has_bounded_width() {
                 constraints.max_width
             } else {
@@ -946,32 +954,50 @@ impl RenderNode for ScrollView {
                 constraints.min_height
             },
         );
-        self.viewport = size;
+        // Across the scroll axis a missing limit means "as large as the content",
+        // which is what a horizontal strip inside a vertical page is given.
+        self.fits_content = match self.axis {
+            Axis::Vertical => !constraints.has_bounded_width(),
+            Axis::Horizontal => !constraints.has_bounded_height(),
+        };
         // RTL is a layout input, and the scrollbar is drawn by hand — so the
         // direction has to be carried to the paint and hit-test paths (§9.8,
         // `AUDIT.md` P-6).
         self.direction = ctx.direction();
 
         if ctx.child_count() == 0 {
+            self.viewport = size;
             self.content = 0.0;
             self.offset.jump_to(0.0);
             return size;
         }
 
         let child = ctx.child(0);
-        let child_limit = match self.axis {
+        let mut child_limit = match self.axis {
             Axis::Vertical => BoxConstraints::new(size.width, size.width, 0.0, f32::INFINITY),
             Axis::Horizontal => BoxConstraints::new(0.0, f32::INFINITY, size.height, size.height),
         };
+        if self.fits_content {
+            match self.axis {
+                Axis::Vertical => child_limit.max_width = f32::INFINITY,
+                Axis::Horizontal => child_limit.max_height = f32::INFINITY,
+            }
+        }
         // **`layout_child`, not `layout_child_boundary`** — and that is not an
-        // oversight. Our size genuinely does not depend on the content (this
-        // container is already `is_relayout_boundary`, so the window above stays
-        // safe), but **the maximum scroll depends on it entirely**. If the
+        // oversight. Our size along the scroll axis does not depend on the
+        // content, but **the maximum scroll depends on it entirely**. If the
         // content were made its own boundary, a list that shrinks would never
         // tell us, and the user would be left staring at empty space they
         // cannot scroll back out of.
         let child_size = ctx.layout_child(child, child_limit);
         self.content = self.axis.main_of(child_size);
+        if self.fits_content {
+            match self.axis {
+                Axis::Vertical => size.width = child_size.width,
+                Axis::Horizontal => size.height = child_size.height,
+            }
+        }
+        self.viewport = size;
 
         // Content that shrinks (or a window that grows) must not leave empty
         // space at the bottom. What gets clamped is the **target**, not the
@@ -1580,6 +1606,22 @@ pub fn scroll_to(tree: &mut RenderTree, id: NodeId, offset: f32) -> bool {
     changed
 }
 
+/// Scroll `id` by `delta` points at once, for a drag held at its edge. Positive
+/// goes on toward the end of the content; false when it is already there.
+pub(crate) fn nudge(tree: &mut RenderTree, id: NodeId, delta: f32) -> bool {
+    let moved = tree.node_mut_ref::<ScrollView>(id).is_some_and(|s| {
+        let moved = s.jump_to(s.offset() + delta);
+        if moved {
+            s.show_bar();
+        }
+        moved
+    });
+    if moved {
+        tree.mark_needs_layout(id);
+    }
+    moved
+}
+
 /// The nearest scrolling container that wraps `node`.
 pub fn enclosing(tree: &RenderTree, node: NodeId) -> Option<NodeId> {
     let mut cur = tree.parent(node);
@@ -1602,16 +1644,15 @@ pub fn scroll_into_view(tree: &mut RenderTree, target: NodeId, padding: f32) -> 
     let Some(sv) = enclosing(tree, target) else {
         return false;
     };
-    let origin = tree.global_offset(sv);
-    let child = tree.global_offset(target);
-    let size = tree.size(target);
+    let place = tree.rect_in(target, sv);
+    let (child, size) = (place.origin, place.size);
     let Some(s) = tree.node_ref::<ScrollView>(sv) else {
         return false;
     };
     // Content coordinates = the visible position + the scroll already applied.
     let (relative, length) = match s.axis {
-        Axis::Vertical => (child.y - origin.y, size.height),
-        Axis::Horizontal => (child.x - origin.x, size.width),
+        Axis::Vertical => (child.y, size.height),
+        Axis::Horizontal => (child.x, size.width),
     };
     let start = relative + s.offset();
     let changed = tree

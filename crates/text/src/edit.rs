@@ -453,16 +453,24 @@ impl TextEdit {
     /// Replace the entire content (the application setting a value, voice
     /// dictation).
     ///
-    /// Not a user undo step: the selection is clamped to the new content and any
-    /// composition in progress is discarded.
+    /// Not a user undo step, and any composition in progress is discarded. The
+    /// caret stays in front of the text that follows it when the new content
+    /// still ends with that text, which is where it belongs after a word has been
+    /// completed; otherwise it goes to the end.
     pub fn set_text(&mut self, text: impl Into<String>) -> bool {
         let text: String = text.into();
         if text == self.text {
             return false;
         }
+        let after = &self.text[self.selection.range().end..];
+        let caret = if text.ends_with(after) {
+            text.len() - after.len()
+        } else {
+            text.len()
+        };
         self.preedit = None;
         self.text = text;
-        self.selection = Selection::caret(self.text.len());
+        self.set_selection(Selection::caret(caret));
         self.last = Kind::Other;
         true
     }
@@ -1003,6 +1011,16 @@ mod tests {
         assert_eq!(e.selection(), Selection::caret(0));
         // …and deleting it never panics.
         assert!(!e.delete_backward());
+    }
+
+    #[test]
+    fn a_word_completed_from_outside_leaves_the_caret_behind_it() {
+        let mut e = TextEdit::new("=IF(to, 1)");
+        e.set_selection(Selection::caret(6));
+        e.set_text("=IF(total, 1)");
+        assert_eq!(e.selection(), Selection::caret(9));
+        e.set_text("something else");
+        assert_eq!(e.selection(), Selection::caret(14));
     }
 
     #[test]

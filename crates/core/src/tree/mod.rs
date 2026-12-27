@@ -66,6 +66,9 @@ mod style;
 mod taffy_box;
 #[cfg(test)]
 mod taffy_tests;
+mod tag;
+#[cfg(test)]
+mod tag_tests;
 #[cfg(test)]
 mod tests;
 
@@ -84,5 +87,6 @@ pub use style::{
     LayoutMode, MainAlign, Track, TrackMax, TrackMin, SPACING_UNIT,
 };
 pub use taffy_box::{LayoutItem, TaffyBox};
+pub use tag::ViewTag;
 
 pub(crate) use arena::keyed_children;

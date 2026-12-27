@@ -65,11 +65,8 @@
 //!
 //! ## Not in v1, and deliberately so
 //!
-//! Pie and donut charts (a form that is worse than a bar chart at the job it is
-//! usually given), scatter and bubble plots (they need the *all-pairs* palette
-//! gate, which caps the series count at three — see [`palette`]), zoom and pan,
-//! and annotations. Each is an addition to this crate rather than a change to
-//! it.
+//! Zoom and pan, and annotations. Each is an addition to this crate rather than
+//! a change to it.
 //!
 //! ## Acknowledged debt
 //!
@@ -126,9 +123,9 @@ pub use tooltip::{
 pub use view::{
     area_chart, area_chart_in, bar_chart, bar_chart_in, bins, candlestick_chart,
     candlestick_chart_in, donut_chart, donut_chart_in, gauge_chart, gauge_chart_in, heatmap_chart,
-    heatmap_chart_in, histogram, histogram_in, line_chart, line_chart_in, scatter_chart,
-    scatter_chart_in, sparkline, sparkline_in, treemap_chart, treemap_chart_in, Bin, Candle,
-    ChartBuilder, ChartProps,
+    heatmap_chart_in, histogram, histogram_in, line_chart, line_chart_in, pie_chart, pie_chart_in,
+    scatter_chart, scatter_chart_in, sparkline, sparkline_in, treemap_chart, treemap_chart_in, Bin,
+    Candle, ChartBuilder, ChartProps,
 };
 
 /// Compiles and runs every Rust example in this crate's `README.md`.

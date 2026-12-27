@@ -91,6 +91,8 @@ pub struct TextAreaBody {
     layout: Option<TextLayout>,
     shaped: String,
     shaped_scale: f32,
+    /// How much larger the text is shown than laid out ([`LayoutCtx::scale`]).
+    zoom: f32,
     shaped_width: f32,
     showing_placeholder: bool,
     lines: Vec<LineMetrics>,
@@ -157,6 +159,7 @@ impl TextAreaBody {
             layout: None,
             shaped: String::new(),
             shaped_scale: f32::NAN,
+            zoom: 1.0,
             shaped_width: f32::NAN,
             showing_placeholder: false,
             lines: Vec::new(),
@@ -398,7 +401,9 @@ impl TextAreaBody {
             self.colors.text
         };
         self.run = match &self.layout {
-            Some(l) => self.fonts.with(|m| m.rasterize(l, origin, color)),
+            Some(l) => self
+                .fonts
+                .with(|m| m.zoomed(self.zoom, |m| m.rasterize(l, origin, color))),
             None => GlyphRun::new(color),
         };
 
@@ -445,7 +450,9 @@ impl TextAreaBody {
                 (l.measure().content_size.width, l)
             });
             let origin = Point::new(right - width, upper + top);
-            let run = self.fonts.with(|m| m.rasterize(&lay_out, origin, color));
+            let run = self
+                .fonts
+                .with(|m| m.zoomed(self.zoom, |m| m.rasterize(&lay_out, origin, color)));
             let bounds = Rect::new(origin.x, origin.y, width, self.style.line_height_px());
             self.gutter_runs.push((bounds, run));
         }
@@ -508,14 +515,7 @@ impl TextAreaBody {
         if !self.focused || self.disabled {
             return;
         }
-        let b = ctx.bounds();
-        ctx.request_ime(Rect::from_origin_size(
-            Point::new(
-                b.origin.x + self.caret.origin.x,
-                b.origin.y + self.caret.origin.y,
-            ),
-            self.caret.size,
-        ));
+        ctx.request_ime(ctx.to_window(self.caret));
     }
 
     /// Replace the contents at the request of **assistive technology** (voice
@@ -819,7 +819,8 @@ impl RenderNode for TextAreaBody {
         "TextAreaBody"
     }
 
-    fn layout(&mut self, _ctx: &mut LayoutCtx<'_>, constraints: BoxConstraints) -> Size {
+    fn layout(&mut self, ctx: &mut LayoutCtx<'_>, constraints: BoxConstraints) -> Size {
+        self.zoom = ctx.scale();
         // The scroll view above hands down a **tight width and an unbounded
         // height**: the width is what soft wrapping breaks against, the height
         // is ours to decide.

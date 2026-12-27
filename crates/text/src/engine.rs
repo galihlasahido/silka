@@ -169,6 +169,8 @@ pub struct TextEngine {
     ui_family: Option<String>,
     font_ids: HashMap<fontdb::ID, FontId>,
     scale_factor: f32,
+    /// See [`TextEngine::zoomed`].
+    zoom: f32,
     /// Measurements of text the width limit actually broke.
     measures: LruMap<MeasureKey, TextMeasure>,
     /// Measurements that hold at every width that still fits them.
@@ -217,6 +219,7 @@ impl TextEngine {
             ui_family: loaded.ui_family,
             font_ids: HashMap::new(),
             scale_factor: 1.0,
+            zoom: 1.0,
             measures: LruMap::new(MEASURE_CACHE_CAPACITY),
             intrinsics: LruMap::new(INTRINSIC_CACHE_CAPACITY),
             shapes: 0,
@@ -564,6 +567,22 @@ impl TextEngine {
         }
     }
 
+    /// Rasterize inside `f` for text that will be shown `zoom` times larger
+    /// than it is laid out.
+    ///
+    /// Positions and sizes stay those of the layout; the bitmaps get as many
+    /// more pixels as they will cover, so that magnified text is sharp instead
+    /// of blown up.
+    pub fn zoomed<R>(&mut self, zoom: f32, f: impl FnOnce(&mut Self) -> R) -> R {
+        let before = self.zoom;
+        if zoom.is_finite() && zoom > 0.0 {
+            self.zoom = zoom;
+        }
+        let result = f(self);
+        self.zoom = before;
+        result
+    }
+
     /// **Rasterize** a layout into draw commands.
     ///
     /// `origin` is the top-left corner of the text block in logical points. Its
@@ -574,7 +593,7 @@ impl TextEngine {
     /// Glyphs that do not fit in the atlas are skipped silently; one missing
     /// glyph beats a panicking frame (§9.7).
     pub fn rasterize(&mut self, layout: &TextLayout, origin: Point, color: Color) -> GlyphRun {
-        let scale = self.scale_factor;
+        let scale = self.scale_factor * self.zoom;
         let mut run_out = GlyphRun::with_capacity(color, layout.glyph_count());
         let limit = layout.max_lines.unwrap_or(usize::MAX);
 
@@ -645,7 +664,7 @@ impl TextEngine {
         let color_from =
             |metadata: usize| -> Color { colors.get(metadata).copied().unwrap_or(colors[0]) };
 
-        let scale = self.scale_factor;
+        let scale = self.scale_factor * self.zoom;
         let mut runs: Vec<GlyphRun> = Vec::new();
         // A layout without marks carries metadata 0 on every glyph, so the
         // common case degenerates to `rasterize`: one run, one color.
@@ -1349,6 +1368,20 @@ mod tests {
             .max()
             .unwrap_or(0);
         assert!(pixels_2x > pixels_1x, "{pixels_1x} vs {pixels_2x}");
+    }
+
+    #[test]
+    fn zoomed_text_gets_more_pixels_in_the_same_place() {
+        let mut e = TextEngine::bundled_only();
+        let layout = e.layout("Hi", &TextStyle::new(), TextConstraints::UNBOUNDED);
+        let plain = e.rasterize(&layout, Point::ZERO, Color::WHITE);
+        let large = e.zoomed(4.0, |e| e.rasterize(&layout, Point::ZERO, Color::WHITE));
+        let (a, b) = (plain.glyphs[0], large.glyphs[0]);
+        assert_ne!(a.image, b.image, "a bitmap of its own");
+        assert!((a.bounds.origin.x - b.bounds.origin.x).abs() <= 1.0);
+        assert!((a.bounds.size.height - b.bounds.size.height).abs() <= 2.0);
+        // The zoom ends with the closure.
+        assert_eq!(e.rasterize(&layout, Point::ZERO, Color::WHITE), plain);
     }
 
     #[test]

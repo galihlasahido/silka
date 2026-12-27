@@ -158,6 +158,11 @@ impl AccessTree {
                 bounds: tree.bounds(id),
                 children: Vec::new(),
             });
+            // Content that cannot be operated must not be offered: activating it
+            // through a screen reader would go around the node in charge.
+            if render.intercepts_input() {
+                continue;
+            }
             for child in tree.children(id).iter().rev() {
                 stack.push((*child, Some(id)));
             }

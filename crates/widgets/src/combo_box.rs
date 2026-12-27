@@ -480,6 +480,7 @@ pub struct ComboBox {
     disabled: bool,
     spring: Spring,
     on_change: Option<TextCallback>,
+    on_caret: Option<Rc<dyn Fn(usize)>>,
     on_submit: Option<TextCallback>,
     on_select: Option<PickCallback>,
     on_intent: Option<MenuHandler>,
@@ -528,6 +529,7 @@ pub fn combo_box_in(fonts: &Fonts, theme: &Theme, value: impl Into<String>) -> C
         disabled: false,
         spring: Spring::snappy(),
         on_change: None,
+        on_caret: None,
         on_submit: None,
         on_select: None,
         on_intent: None,
@@ -594,6 +596,18 @@ impl ComboBox {
     /// Called every time the typed text changes — **without** the IME preedit.
     pub fn on_change(mut self, f: impl Fn(&str) + 'static) -> Self {
         self.on_change = Some(TextCallback::new(f));
+        self
+    }
+
+    /// Called with the caret's byte index, like
+    /// [`TextField::on_caret`](crate::TextField::on_caret).
+    ///
+    /// This is what turns a combo box into a formula field: suggest names for the
+    /// word at the caret, and in [`ComboBox::on_select`] set the value with that
+    /// word replaced. The caret stays in front of the text that follows it.
+    /// `docs/COOKBOOK.md` has the whole recipe.
+    pub fn on_caret(mut self, f: impl Fn(usize) + 'static) -> Self {
+        self.on_caret = Some(Rc::new(f));
         self
     }
 
@@ -681,6 +695,9 @@ impl ComboBox {
             .arrow_keys(ArrowKeys::Bubble);
         if let Some(label) = &self.label {
             field = field.label(label.clone());
+        }
+        if let Some(cb) = self.on_caret.clone() {
+            field = field.on_caret(move |at| cb(at));
         }
         if let Some(cb) = &self.on_change {
             // Typing invalidates the highlight: the suggestion that was under

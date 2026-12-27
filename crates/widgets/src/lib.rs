@@ -448,6 +448,7 @@ pub mod accordion;
 pub mod ambient;
 pub mod avatar;
 pub mod badge;
+pub mod banner;
 pub mod breadcrumb;
 pub mod button;
 pub mod calendar;
@@ -457,10 +458,13 @@ pub mod color_picker;
 pub mod combo_box;
 pub mod command_palette;
 pub mod date_picker;
+pub mod design_surface;
 pub mod dialog;
 pub mod divider;
+pub mod drag_drop;
 pub mod drawer;
 pub mod editing;
+pub mod file_field;
 pub mod fonts;
 pub mod form;
 pub mod hover_card;
@@ -486,6 +490,7 @@ pub mod skeleton;
 pub mod slider;
 pub mod spacer;
 pub mod split_view;
+pub mod stat;
 pub mod stepper;
 pub mod switch;
 pub mod table;
@@ -521,6 +526,7 @@ pub use badge::{
     badge, badge_count, badge_count_in, badge_in, format_count, Badge, BadgeBox, BadgeColors,
     BadgeProps, BadgeStyle, BadgeTone, BadgeVariant,
 };
+pub use banner::{banner, banner_in, Banner, BannerBox};
 pub use breadcrumb::{
     breadcrumb, breadcrumb_in, crumb, Breadcrumb, BreadcrumbBox, BreadcrumbProps, BreadcrumbStyle,
     Crumb, CrumbBox, CrumbCallback, CrumbKind, CrumbProps, CrumbSeparator,
@@ -541,14 +547,24 @@ pub use command_palette::{
     FuzzyMatch, Hit, HitCallback, PaletteBox, PaletteProps, PaletteRowBox, PaletteRowProps,
     PaletteState, PaletteStyle,
 };
+pub use design_surface::{
+    design_node, design_surface, design_surface_in, selected, use_surface_handle, DesignSurface,
+    Insertion, ResizeHandle, Selected, SurfaceHandle, SurfaceHit, SurfacePhase, SurfacePointer,
+    SurfaceResize, SurfaceStyle,
+};
 pub use dialog::{
     action, activate_default, alert, alert_in, dialog, dialog_in, ActionKind, ButtonOrder,
     DialogAction, DialogBuilder, DialogPanel, DialogPanelProps, DIALOG_WIDTH_STEPS,
+};
+pub use drag_drop::{
+    drag_layer, drag_source, drag_source_in, drop_target, use_drag_state, DragItem, DragState,
+    DropEvent, DropPhase,
 };
 pub use drawer::{
     drawer, drawer_in, edge_corners, inner_edge, Drawer, DrawerPanel, DrawerPanelProps, DrawerStyle,
 };
 pub use editing::{EditCaps, TextCallback};
+pub use file_field::{file_field, file_field_in, FileField};
 pub use fonts::Fonts;
 pub use form::{field, form, form_in, label, label_in, Form, FormField, FormLabel, FormStyle};
 pub use hover_card::{hover_card, hover_card_in, hover_card_timer, HoverCard, HOVER_CARD_DELAY};
@@ -623,6 +639,7 @@ pub use split_view::{
     split_view, split_view_in, ResizeCallback, SplitHandleBox, SplitHandleProps, SplitSide,
     SplitStyle, SplitView, SplitViewBox, SplitViewProps,
 };
+pub use stat::{stat, stat_in, Stat, Trend};
 pub use stepper::{
     stepper, stepper_in, StepCallback, Stepper, StepperHalf, StepperNode, StepperProps,
     StepperStyle,

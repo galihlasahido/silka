@@ -61,6 +61,16 @@ pub fn titlebar_label(title: &str) -> String {
     format!("{title} title bar")
 }
 
+/// The arrow over one resize edge.
+fn cursor(edge: Edge) -> CursorIcon {
+    match edge {
+        Edge::East | Edge::West => CursorIcon::ResizeHorizontal,
+        Edge::North | Edge::South => CursorIcon::ResizeVertical,
+        Edge::NorthWest | Edge::SouthEast => CursorIcon::ResizeNwSe,
+        Edge::NorthEast | Edge::SouthWest => CursorIcon::ResizeNeSw,
+    }
+}
+
 /// The a11y name of one resize edge.
 pub fn edge_label(title: &str, edge: Edge) -> String {
     format!("{title} resize {}", edge.name())
@@ -424,14 +434,7 @@ fn edge_handle(state: Signal<Mdi>, f: &Frame, live: bool, edge: Edge) -> View {
     let id = f.id;
     let mut handle = draggable_area()
         .key(Key::text(edge.name()))
-        // The cursor vocabulary has a horizontal and a vertical resize arrow
-        // and nothing diagonal, so a corner borrows the axis it mostly moves
-        // along. A real toolkit has `ResizeNwSe`/`ResizeNeSw`; see `main.rs`.
-        .cursor(if edge.moves_left() || edge.moves_right() {
-            CursorIcon::ResizeHorizontal
-        } else {
-            CursorIcon::ResizeVertical
-        })
+        .cursor(cursor(edge))
         .label(edge_label(&f.title, edge));
     if live {
         handle = handle.on_drag(move |g| drag(state, id, DragKind::Resize(edge), g));

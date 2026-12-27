@@ -254,6 +254,7 @@ fn diff_children(tree: &mut RenderTree, parent: NodeId, views: &[View], stats: &
             None => create(tree, parent, view, stats),
         };
 
+        tree.set_tags(id, &view.tags);
         diff_children(tree, id, &view.children, stats);
         order.push(id);
     }

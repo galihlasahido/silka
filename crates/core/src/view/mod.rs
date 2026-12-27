@@ -52,7 +52,7 @@ use std::any::TypeId;
 
 use crate::scheduler::Dirty;
 use crate::signals::Key;
-use crate::tree::RenderNode;
+use crate::tree::{RenderNode, ViewTag};
 
 pub use boxes::{
     align, aspect_ratio, center, stack, AlignProps, AspectRatioProps, StackProps, ASPECT_16_9,
@@ -134,6 +134,7 @@ pub trait ViewNode: 'static {
 /// ```
 pub struct View {
     key: Option<Key>,
+    tags: Vec<ViewTag>,
     type_id: TypeId,
     props: Box<dyn ViewNode>,
     children: Vec<View>,
@@ -144,6 +145,7 @@ impl View {
     pub fn new<V: ViewNode>(props: V) -> Self {
         Self {
             key: None,
+            tags: Vec::new(),
             type_id: TypeId::of::<V>(),
             props: Box::new(props),
             children: Vec::new(),
@@ -159,6 +161,37 @@ impl View {
     pub fn children(&self) -> &[View] {
         &self.children
     }
+
+    /// Give this view a name of the application's own; see [`tagged`].
+    ///
+    /// A view can carry several, which happens when a component tags its own
+    /// root and its user tags the component.
+    pub fn tag(mut self, tag: impl Into<ViewTag>) -> Self {
+        self.tags.push(tag.into());
+        self
+    }
+
+    /// The tags given so far, innermost first.
+    pub fn tags(&self) -> &[ViewTag] {
+        &self.tags
+    }
+}
+
+/// Name `view`, so that it can be found again by
+/// [`RenderTree::find_tag`](crate::tree::RenderTree::find_tag) or by a design
+/// surface around it.
+///
+/// Works on every view and changes nothing about it: no node is added, so a
+/// tagged `expanded(…)` still grows in its row.
+///
+/// ```
+/// use silka_core::view::{expanded, fixed, tagged, View};
+///
+/// let view: View = tagged("amount", expanded(fixed(40.0, 20.0)));
+/// assert_eq!(view.tags()[0].as_str(), "amount");
+/// ```
+pub fn tagged(tag: impl Into<ViewTag>, view: impl Into<View>) -> View {
+    view.into().tag(tag)
 }
 
 impl core::fmt::Debug for View {
@@ -232,6 +265,7 @@ impl<V: ViewNode> From<Builder<V>> for View {
     fn from(b: Builder<V>) -> View {
         View {
             key: b.key,
+            tags: Vec::new(),
             type_id: TypeId::of::<V>(),
             props: Box::new(b.props),
             children: b.children,

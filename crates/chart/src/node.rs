@@ -137,6 +137,8 @@ pub struct ChartBox {
     /// The scale factor the glyphs were rasterised at — atlas bitmaps are tied
     /// to it (§3.3).
     built_scale: f32,
+    /// How much larger the chart is shown than laid out ([`LayoutCtx::scale`]).
+    zoom: f32,
     /// Set by `update` when the data or the spec changed under us.
     stale: bool,
 
@@ -201,6 +203,7 @@ impl ChartBox {
             built_for: Size::new(f32::NAN, f32::NAN),
             built_rtl: false,
             built_scale: f32::NAN,
+            zoom: 1.0,
             stale: true,
             anim: Vec::new(),
             value_scale: 1.0,
@@ -399,7 +402,7 @@ impl ChartBox {
         self.geometry = None;
         self.built_for = size;
         self.built_rtl = self.rtl;
-        self.built_scale = self.fonts.scale_factor();
+        self.built_scale = self.fonts.scale_factor() * self.zoom;
         self.stale = false;
 
         let pad = self.style.padding;
@@ -672,7 +675,7 @@ impl ChartBox {
         }
         let run = self.fonts.with(|m| {
             let layout = m.layout(text, style, TextConstraints::UNBOUNDED);
-            m.rasterize(&layout, origin, color)
+            m.zoomed(self.zoom, |m| m.rasterize(&layout, origin, color))
         });
         if !run.is_empty() {
             self.labels.push(Placed { run });
@@ -688,7 +691,7 @@ impl ChartBox {
             ChartKind::Candlestick => self.paint_candles(ctx, geometry),
             ChartKind::Heatmap => self.paint_cells(ctx, geometry),
             // No axes, so no geometry: `paint` draws these on its own.
-            ChartKind::Donut | ChartKind::Treemap | ChartKind::Gauge => {}
+            ChartKind::Donut | ChartKind::Pie | ChartKind::Treemap | ChartKind::Gauge => {}
             ChartKind::Area if self.spec.is_stacked() => self.paint_bands(ctx, geometry),
             ChartKind::Area => {
                 self.paint_areas(ctx, geometry);
@@ -881,7 +884,9 @@ impl ChartBox {
             ChartKind::Scatter => "scatter plot",
             ChartKind::Candlestick => "candlestick chart",
             ChartKind::Heatmap => "heatmap",
-            ChartKind::Donut | ChartKind::Treemap => return self.partition_summary(),
+            ChartKind::Donut | ChartKind::Pie | ChartKind::Treemap => {
+                return self.partition_summary()
+            }
             ChartKind::Gauge => return self.gauge_summary(),
         };
         let (lo, hi) = self.data.value_domain(self.spec.is_stacked());
@@ -957,6 +962,7 @@ impl ChartBox {
             entries,
             anchor: local.translated(node_origin),
             layer_origin: Point::ZERO,
+            layer_scale: 1.0,
         }
     }
 
@@ -970,13 +976,15 @@ impl ChartBox {
         let Some(f) = self.on_hover.clone() else {
             return;
         };
-        let origin = ctx.bounds().origin;
-        let payload = mark.and_then(|m| match &self.geometry {
+        let mut payload = mark.and_then(|m| match &self.geometry {
             Some(g) if !self.spec.kind.has_single_marks() => {
-                Some(self.hover_payload(m.index, origin, g))
+                Some(self.hover_payload(m.index, Point::ZERO, g))
             }
-            _ => self.mark_payload(m, origin),
+            _ => self.mark_payload(m, Point::ZERO),
         });
+        if let Some(p) = &mut payload {
+            p.anchor = ctx.to_window(p.anchor);
+        }
         if payload.is_some() {
             self.unplaced.clone_from(&payload);
             ctx.request_animation();
@@ -1011,7 +1019,8 @@ impl RenderNode for ChartBox {
         // out of layout the way every self-drawing widget carries it (§9.8,
         // `AUDIT.md` P-6).
         self.rtl = ctx.direction().is_rtl();
-        let scale = self.fonts.scale_factor();
+        self.zoom = ctx.scale();
+        let scale = self.fonts.scale_factor() * self.zoom;
         if self.stale
             || self.built_for != dims
             || self.built_rtl != self.rtl

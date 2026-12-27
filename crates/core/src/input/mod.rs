@@ -82,7 +82,9 @@ pub use focus::{
     enclosing_scope, is_focusable, tab_order, FocusChange, FocusDirection, FocusManager,
     FocusPolicy,
 };
-pub use hit::{hit_test, hit_test_subtree, HitBehavior, HitEntry, HitShape, HitTestResult};
+pub use hit::{
+    hit_test, hit_test_scroll, hit_test_subtree, HitBehavior, HitEntry, HitShape, HitTestResult,
+};
 /// Alias for [`Response`], for users importing from the crate root where a
 /// name as short as "Response" is far too generic.
 pub use router::Response as InputResponse;

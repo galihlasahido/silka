@@ -71,6 +71,7 @@
 //!     // the overlay layer can both compute without knowing about each other.
 //!     anchor: Rect::new(120.0, 60.0, 8.0, 8.0),
 //!     layer_origin: silka_paint::Point::ZERO,
+//!     layer_scale: 1.0,
 //! };
 //!
 //! // The panel content is an ordinary view, so an application can swap it for
@@ -176,6 +177,10 @@ pub struct ChartHover {
     /// report says zero and [`crate::advance`] follows it, still before the next
     /// build, with a corrected one when the layer is somewhere else.
     pub layer_origin: Point,
+    /// How much larger than laid out that layer is shown, as inside a zoomed
+    /// design surface. Known together with [`ChartHover::layer_origin`]; 1 until
+    /// then.
+    pub layer_scale: f32,
 }
 
 impl ChartHover {
@@ -189,15 +194,23 @@ impl ChartHover {
         if !tree.contains(layer) {
             return Anchor::None;
         }
-        let origin = tree.global_offset(layer);
-        Anchor::Rect(self.anchor.translated(Point::new(-origin.x, -origin.y)))
+        self.anchor_from(tree.global_offset(layer), tree.scale_of(layer))
     }
 
     /// The anchor in the coordinates of the overlay layer around the chart —
     /// what [`tooltip_overlay`] wants, wherever in the window that layer is.
     pub fn anchor(&self) -> Anchor {
-        let o = self.layer_origin;
-        Anchor::Rect(self.anchor.translated(Point::new(-o.x, -o.y)))
+        self.anchor_from(self.layer_origin, self.layer_scale)
+    }
+
+    fn anchor_from(&self, origin: Point, scale: f32) -> Anchor {
+        let r = self.anchor;
+        Anchor::Rect(Rect::new(
+            (r.min_x() - origin.x) / scale,
+            (r.min_y() - origin.y) / scale,
+            r.size.width / scale,
+            r.size.height / scale,
+        ))
     }
 
     /// A one-line summary — what a screen reader announces, and what a test can
@@ -373,6 +386,7 @@ mod tests {
             ],
             anchor: Rect::new(300.0, 120.0, 2.0, 180.0),
             layer_origin: Point::ZERO,
+            layer_scale: 1.0,
         }
     }
 

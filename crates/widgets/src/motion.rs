@@ -158,6 +158,8 @@ pub fn advance(tree: &mut RenderTree, tick: &Tick) -> Dirty {
     // by ↓ needs the field's rect, and only this frame's finished layout has
     // one.
     dirty |= crate::date_picker::sync(tree);
+    // A drag has to know where everything is on screen now, and may scroll it.
+    dirty |= crate::drag_drop::sync(tree, tick);
     for id in all(tree) {
         // Button: only pixels change, so no layout has to run again —
         // deliberately, because hovering a button must never make the page

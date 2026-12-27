@@ -339,7 +339,7 @@ pub struct WindowConfig {
     traffic_light_inset: Option<silka_paint::Point>,
     title_band: Option<f32>,
     frame_log_every: u64,
-    before_frame: Option<BeforeFrameFn>,
+    before_frame: Vec<BeforeFrameFn>,
     theme_file: Option<PathBuf>,
 }
 
@@ -423,7 +423,7 @@ pub fn window(title: impl Into<String>) -> WindowConfig {
         traffic_light_inset: None,
         title_band: None,
         frame_log_every: DEFAULT_FRAME_LOG_EVERY,
-        before_frame: None,
+        before_frame: Vec::new(),
         theme_file: None,
     }
 }
@@ -1049,13 +1049,14 @@ impl WindowConfig {
     /// timer. Frames happen only when something is dirty, so a thread with news
     /// calls [`wake_notifier`](crate::wake_notifier) to get one.
     ///
-    /// Read signals with `peek` here; there is no component to subscribe.
+    /// Read signals with `peek` here; there is no component to subscribe. Given
+    /// more than once, the hooks run in that order.
     /// Honoured by [`run_app`], [`run_app_with`] and [`run_runtime`].
     pub fn before_frame(
         mut self,
         hook: impl FnMut(&FrameContext<'_>, &AppRuntime) + 'static,
     ) -> Self {
-        self.before_frame = Some(Box::new(hook));
+        self.before_frame.push(Box::new(hook));
         self
     }
 
@@ -1290,7 +1291,7 @@ fn connect_runtime(
         .notify_with(crate::event::wake_notifier());
 
     let accent = config.accent;
-    let mut before_frame = config.before_frame.take();
+    let mut before_frame = std::mem::take(&mut config.before_frame);
     let mut theme_file = config.theme_file.take().map(LiveThemeFile::new);
 
     let for_frame = app.clone();
@@ -1303,7 +1304,7 @@ fn connect_runtime(
             // Changes from the shell land first so this frame's rebuild
             // already sees them — not one frame later.
             ui.resize(ctx.size());
-            if let Some(hook) = &mut before_frame {
+            for hook in &mut before_frame {
                 hook(ctx, &ui);
             }
             let choice = ui

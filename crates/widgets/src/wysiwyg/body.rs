@@ -491,14 +491,7 @@ impl WysiwygBody {
         if !self.focused || self.disabled {
             return;
         }
-        let b = ctx.bounds();
-        ctx.request_ime(Rect::from_origin_size(
-            Point::new(
-                b.origin.x + self.caret.origin.x,
-                b.origin.y + self.caret.origin.y,
-            ),
-            self.caret.size,
-        ));
+        ctx.request_ime(ctx.to_window(self.caret));
     }
 
     // -- commands ------------------------------------------------------------

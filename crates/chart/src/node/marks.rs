@@ -16,6 +16,8 @@ type TileGroup = (f64, Vec<(usize, usize, f64)>);
 
 /// Ring thickness as a share of the donut's radius.
 const RING: f32 = 0.32;
+/// The width of the strokes a pie slice is filled with, in points.
+const WEDGE_STROKE: f32 = 2.0;
 /// The same for a gauge, which is read by its length and can be slimmer.
 const RING_GAUGE: f32 = 0.2;
 /// How much of a turn a gauge covers: three quarters, open at the bottom.
@@ -42,7 +44,7 @@ impl ChartBox {
                 .collect()
         };
         match self.spec.kind {
-            ChartKind::Donut => self
+            ChartKind::Donut | ChartKind::Pie => self
                 .part_values()
                 .into_iter()
                 .map(|(s, i, _)| (self.point_name(i), self.part_color(s, i)))
@@ -301,7 +303,7 @@ impl ChartBox {
 
     fn part_color(&self, series: usize, index: usize) -> Color {
         match self.spec.kind {
-            ChartKind::Donut => self.style.palette.slot(index),
+            ChartKind::Donut | ChartKind::Pie => self.style.palette.slot(index),
             _ => self
                 .style
                 .series_color(series, self.data.series[series].color),
@@ -318,9 +320,17 @@ impl ChartBox {
 
     pub(super) fn place_parts(&mut self, content: Rect) {
         match self.spec.kind {
-            ChartKind::Donut => self.place_ring(content),
+            ChartKind::Donut | ChartKind::Pie => self.place_ring(content),
             ChartKind::Gauge => self.place_gauge(content),
             _ => self.place_tiles(content),
+        }
+    }
+
+    /// How much of the radius a slice covers, from the outside in.
+    fn ring(&self) -> f32 {
+        match self.spec.kind {
+            ChartKind::Pie => 1.0,
+            _ => RING,
         }
     }
 
@@ -341,7 +351,7 @@ impl ChartBox {
         let total = self.format_value(self.whole());
         let style = self.style.title_text.clone();
         let size = self.measure(&total, &style);
-        if size.width < side * (1.0 - RING) * 0.95 {
+        if size.width < side * (1.0 - self.ring()) * 0.95 {
             let at = Point::new(c.x - size.width * 0.5, c.y - size.height * 0.5);
             self.push_label(&total, at, self.style.label, &style);
         }
@@ -438,6 +448,7 @@ impl ChartBox {
         }
         match self.spec.kind {
             ChartKind::Donut => return self.paint_ring(ctx),
+            ChartKind::Pie => return self.paint_pie(ctx),
             ChartKind::Gauge => return self.paint_gauge(ctx),
             _ => {}
         }
@@ -499,6 +510,31 @@ impl ChartBox {
                 color = self.style.segment_gap_color.lerp(color, 0.35);
             }
             paint_arc(ctx, part.rect.center(), middle, width, (from, to), color);
+        }
+    }
+
+    fn paint_pie(&self, ctx: &mut PaintCtx<'_>) {
+        let slices = self.slices();
+        for (part, from, to) in &slices {
+            let mut color = self.part_color(part.series, part.index);
+            if self.hover.is_some_and(|m| !m.is(part.series, part.index)) {
+                color = self.style.segment_gap_color.lerp(color, 0.35);
+            }
+            let radius = part.rect.size.min_side() * 0.5;
+            paint_wedge(ctx, part.rect.center(), radius, (*from, *to), color);
+        }
+        // Nothing to separate, or not open yet.
+        let turn: f32 = slices.iter().map(|(_, from, to)| to - from).sum();
+        if slices.len() < 2 || turn < 0.05 {
+            return;
+        }
+        // The gaps go on top, from the middle outwards. That also hides what the
+        // slices spill over each other where they are narrower than one stroke.
+        for (part, from, _) in &slices {
+            let (c, radius) = (part.rect.center(), part.rect.size.min_side() * 0.5);
+            let end = Point::new(c.x + radius * from.sin(), c.y - radius * from.cos());
+            let gap = self.style.segment_gap.max(WEDGE_STROKE);
+            ctx.stroke(Stroke::line(c, end, self.style.segment_gap_color, gap).cap(LineCap::Butt));
         }
     }
 
@@ -655,6 +691,7 @@ impl ChartBox {
     pub(super) fn partition_summary(&self) -> String {
         let kind = match self.spec.kind {
             ChartKind::Donut => "donut chart",
+            ChartKind::Pie => "pie chart",
             _ => "treemap",
         };
         let mut parts = self.part_values();
@@ -680,12 +717,12 @@ impl ChartBox {
             index,
             series: Some(series),
         };
-        if self.spec.kind == ChartKind::Donut {
+        if matches!(self.spec.kind, ChartKind::Donut | ChartKind::Pie) {
             let ring = self.parts.first()?.rect;
             let (dx, dy) = (at.x - ring.center().x, at.y - ring.center().y);
             let distance = dx.hypot(dy);
             let radius = ring.size.min_side() * 0.5;
-            if distance > radius || distance < radius * (1.0 - RING) {
+            if distance > radius || distance < radius * (1.0 - self.ring()) {
                 return None;
             }
             let angle = dx.atan2(-dy).rem_euclid(std::f32::consts::TAU);
@@ -734,13 +771,13 @@ impl ChartBox {
     fn mark_rect(&self, mark: Mark) -> Option<Rect> {
         let series = mark.series?;
         match self.spec.kind {
-            ChartKind::Donut => {
+            ChartKind::Donut | ChartKind::Pie => {
                 let (part, from, to) = self
                     .slices()
                     .into_iter()
                     .find(|(p, ..)| mark.is(p.series, p.index))?;
                 let radius = part.rect.size.min_side() * 0.5;
-                let (middle, angle) = (radius * (1.0 - RING * 0.5), (from + to) * 0.5);
+                let (middle, angle) = (radius * (1.0 - self.ring() * 0.5), (from + to) * 0.5);
                 let c = part.rect.center();
                 let p = Point::new(c.x + middle * angle.sin(), c.y - middle * angle.cos());
                 Some(stroke::marker_rect(p, radius * RING * 0.5))
@@ -821,6 +858,7 @@ impl ChartBox {
             entries,
             anchor: self.mark_rect(mark)?.translated(node_origin),
             layer_origin: Point::ZERO,
+            layer_scale: 1.0,
         })
     }
 }
@@ -852,6 +890,35 @@ fn paint_arc(
         };
         let line = Stroke::line(on_ring(start), on_ring(end), color, width);
         ctx.stroke(line.cap(LineCap::Butt));
+    }
+}
+
+/// A slice of a disc: strokes from the middle to the rim, side by side.
+///
+/// The first and the last are moved half their width inwards, so both edges of
+/// the slice are exact.
+fn paint_wedge(
+    ctx: &mut PaintCtx<'_>,
+    c: Point,
+    radius: f32,
+    (from, to): (f32, f32),
+    color: Color,
+) {
+    let rim = (to - from) * radius;
+    if rim <= 0.05 {
+        return;
+    }
+    let width = WEDGE_STROKE.min(rim);
+    // Closer together than they are wide: strokes that only touch leave
+    // hairlines.
+    let steps = (rim / (width * 0.7)).ceil();
+    for k in 0..=steps as usize {
+        let t = k as f32 / steps;
+        let (sin, cos) = (from + (to - from) * t).sin_cos();
+        let aside = width * (0.5 - t);
+        let start = Point::new(c.x + cos * aside, c.y + sin * aside);
+        let end = Point::new(start.x + radius * sin, start.y - radius * cos);
+        ctx.stroke(Stroke::line(start, end, color, width).cap(LineCap::Butt));
     }
 }
 
@@ -894,7 +961,7 @@ mod tests {
     use super::*;
     use crate::{
         area_chart_in, candlestick_chart_in, donut_chart_in, gauge_chart_in, heatmap_chart_in,
-        scatter_chart_in, treemap_chart_in, Candle, ChartBuilder,
+        pie_chart_in, scatter_chart_in, treemap_chart_in, Candle, ChartBuilder,
     };
     use silka_core::animation::{Motion, Tick};
     use silka_core::input::{Event, InputRouter, PointerEvent, PointerPhase};
@@ -964,6 +1031,42 @@ mod tests {
         assert_eq!(c.mark_at(top).map(|m| m.index), Some(0));
         assert_eq!(c.mark_at(ring.center()), None);
         assert!(c.summary().contains("a 40%"), "{}", c.summary());
+    }
+
+    #[test]
+    fn a_pie_is_filled_to_the_middle() {
+        let (f, t) = env();
+        let chart_view = named(pie_chart_in(&f, &t, ROWS)).y_named("n", |r| r.1);
+        let mut tree = tree(chart_view.legend(true));
+        let c = chart(&tree);
+        let legend = c.legend_entries();
+        assert_eq!(legend.len(), 4, "one entry for each part");
+        assert_eq!(
+            (legend[2].0.as_str(), legend[2].1),
+            ("c", c.part_color(0, 2))
+        );
+        let disc = c.parts[0].rect;
+        // Clockwise from the top: 40 %, then 30 %.
+        for (dx, dy, part) in [(3.0, -30.0, 0), (30.0, 30.0, 0), (-30.0, 30.0, 1)] {
+            let at = Point::new(disc.center().x + dx, disc.center().y + dy);
+            assert_eq!(c.mark_at(at).map(|m| m.index), Some(part), "{dx} {dy}");
+        }
+        let outside = Point::new(disc.min_x() + 2.0, disc.min_y() + 2.0);
+        assert_eq!(c.mark_at(outside), None);
+        assert!(c.summary().starts_with("pie chart"), "{}", c.summary());
+        assert!(c.summary().contains("a 40%"), "{}", c.summary());
+
+        // Every part is drawn in a colour of its own.
+        let scene = tree.paint();
+        let mut colors = Vec::new();
+        for command in scene.commands() {
+            if let Command::Stroke(s) = command {
+                if !colors.contains(&s.color) {
+                    colors.push(s.color);
+                }
+            }
+        }
+        assert!(colors.len() >= ROWS.len(), "{colors:?}");
     }
 
     #[test]

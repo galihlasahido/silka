@@ -338,6 +338,9 @@ pub fn cursor_to_winit(cursor: CursorIcon) -> winit::window::CursorIcon {
         CursorIcon::Grabbing => W::Grabbing,
         CursorIcon::ResizeHorizontal => W::EwResize,
         CursorIcon::ResizeVertical => W::NsResize,
+        CursorIcon::ResizeNwSe => W::NwseResize,
+        CursorIcon::ResizeNeSw => W::NeswResize,
+        CursorIcon::Move => W::Move,
         CursorIcon::NotAllowed => W::NotAllowed,
         // Our `CursorIcon` is `#[non_exhaustive]`: new shapes fall back to the
         // plain arrow instead of breaking downstream compilation.

@@ -37,11 +37,11 @@ column([
 | --- | --- |
 | 0 — primitives | `text` |
 | 1 — layout | `scroll_view` (rubber banding, overlay scrollbars), `list` (virtualized) |
-| 2 — controls | `button`, `icon_button`, `checkbox` (tri-state), `radio` / `radio_group`, `switch` / `toggle`, `slider` / `range_slider`, `stepper`, `select`, `combo_box`, `text_field`, `text_area`, `label` / `field` / `form` |
+| 2 — controls | `button`, `icon_button`, `checkbox` (tri-state), `radio` / `radio_group`, `switch` / `toggle`, `slider` / `range_slider`, `stepper`, `select`, `combo_box`, `text_field`, `text_area`, `file_field`, `label` / `field` / `form` |
 | 3 — navigation | `tabs` (segmented / underline / enclosed), `menu` and `context_menu` |
-| 4 — overlay | `overlay` (infrastructure), `dialog` / `alert` |
-| 5 — data | `table` (virtualized, sortable, resizable), `tree` (virtualized outline) |
-| 6 — editors | `wysiwyg` |
+| 4 — overlay | `overlay` (infrastructure), `dialog` / `alert`, `banner` |
+| 5 — data | `table` (virtualized, sortable, resizable), `tree` (virtualized outline), `stat` |
+| 6 — editors | `wysiwyg`, `drag_source` / `drop_target`, `design_surface` |
 
 Plus the shared seams: `Fonts` (one text engine and one atlas per application),
 `editing` (the half of the text keymap that means the same thing in a one-line

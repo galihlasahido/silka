@@ -215,6 +215,9 @@ fn collect(
         out.push((id, policy.order, *dfs));
         *dfs += 1;
     }
+    if render.intercepts_input() {
+        return;
+    }
     for child in tree.children(id) {
         collect(tree, *child, false, out, dfs);
     }
@@ -240,10 +243,15 @@ pub fn enclosing_scope(tree: &RenderTree, node: NodeId) -> NodeId {
 }
 
 /// True when the node is still alive and can still take focus.
+///
+/// Not while an ancestor takes its input
+/// ([`RenderNode::intercepts_input`](crate::tree::RenderNode::intercepts_input)):
+/// keys go to the focused node first, so a field that kept its focus in there
+/// would still be typed into.
 pub fn is_focusable(tree: &RenderTree, node: NodeId) -> bool {
     tree.render(node)
-        .map(|r| r.focus_policy().focusable)
-        .unwrap_or(false)
+        .is_some_and(|r| r.focus_policy().focusable)
+        && !tree.is_intercepted(node)
 }
 
 // ---------------------------------------------------------------------------

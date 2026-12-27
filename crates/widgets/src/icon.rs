@@ -493,8 +493,10 @@ impl IconBox {
     /// symbol — the document flipped between LTR and RTL (§9.8). The two
     /// artworks are separate atlas entries under separate keys, so flipping
     /// back costs nothing the second time.
-    fn ensure_mask(&mut self, rtl: bool) {
-        let px = (self.size * self.images.scale_factor()).round().max(0.0) as u32;
+    fn ensure_mask(&mut self, rtl: bool, zoom: f32) {
+        let px = (self.size * self.images.scale_factor() * zoom)
+            .round()
+            .max(0.0) as u32;
         if self.image.is_some() && self.rasterized_px == px && self.rasterized_rtl == rtl {
             return;
         }
@@ -544,7 +546,7 @@ impl RenderNode for IconBox {
         // reading direction** in force are known to be current. A "back" arrow
         // is mirrored here, at the node, rather than by a caller who cannot
         // know which direction the document is in (§9.8).
-        self.ensure_mask(ctx.direction().is_rtl());
+        self.ensure_mask(ctx.direction().is_rtl(), ctx.scale());
         constraints.constrain(Size::new(self.size, self.size))
     }
 

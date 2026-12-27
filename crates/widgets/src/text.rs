@@ -126,7 +126,7 @@ impl TextBox {
             shaped_scale: f32::NAN,
             minimum_width: None,
         };
-        node.shape(node.start_limit());
+        node.shape(node.start_limit(), 1.0);
         node
     }
 
@@ -177,8 +177,8 @@ impl TextBox {
     ///
     /// Rasterization uses origin `(0, 0)`: each glyph's destination rect is
     /// relative to the node's top-left corner, like every other draw command.
-    fn shape(&mut self, width_limit: f32) {
-        let scale = self.fonts.scale_factor();
+    fn shape(&mut self, width_limit: f32, zoom: f32) {
+        let scale = self.fonts.scale_factor() * zoom;
         let text = &self.text;
         let style = &self.style;
         let color = self.color;
@@ -198,11 +198,13 @@ impl TextBox {
             let minimum = layout.minimum_valid_width();
             // The color table: metadata 0 = the text color, metadata 1 = the
             // mark color (see `mark_range`).
-            let runs = if mark.is_empty() {
-                vec![engine.rasterize(&layout, Point::ZERO, color)]
-            } else {
-                engine.rasterize_runs(&layout, Point::ZERO, &[color, mark_color])
-            };
+            let runs = engine.zoomed(zoom, |engine| {
+                if mark.is_empty() {
+                    vec![engine.rasterize(&layout, Point::ZERO, color)]
+                } else {
+                    engine.rasterize_runs(&layout, Point::ZERO, &[color, mark_color])
+                }
+            });
             (runs, size, minimum)
         });
         self.runs = runs;
@@ -225,15 +227,15 @@ impl TextBox {
     /// narrowest width its result still holds for
     /// ([`silka_text::TextLayout::minimum_valid_width`]) turns the whole gesture
     /// into one shaping instead of one per frame per label.
-    fn ensure_shape(&mut self, width_limit: f32) {
-        let scale = self.fonts.scale_factor();
+    fn ensure_shape(&mut self, width_limit: f32, zoom: f32) {
+        let scale = self.fonts.scale_factor() * zoom;
         if self.shaped_scale == scale && self.still_valid(width_limit) {
             // Remembering the new limit keeps the next comparison a cheap
             // equality rather than a repeat of this one.
             self.shaped_width = width_limit;
             return;
         }
-        self.shape(width_limit);
+        self.shape(width_limit, zoom);
     }
 
     /// True when the shaping in hand is exactly what shaping at `width_limit`
@@ -287,7 +289,7 @@ impl RenderNode for TextBox {
         "Text"
     }
 
-    fn layout(&mut self, _ctx: &mut LayoutCtx<'_>, constraints: BoxConstraints) -> Size {
+    fn layout(&mut self, ctx: &mut LayoutCtx<'_>, constraints: BoxConstraints) -> Size {
         // Width limit = the tighter of what the view asked for and the space
         // actually available. This is "constraints down, sizes up" for text
         // (§3.4).
@@ -295,7 +297,7 @@ impl RenderNode for TextBox {
             Some(w) => w.min(constraints.max_width),
             None => constraints.max_width,
         };
-        self.ensure_shape(limit);
+        self.ensure_shape(limit, ctx.scale());
         constraints.constrain(self.size)
     }
 

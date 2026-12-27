@@ -13,6 +13,10 @@ New to silka? [`TUTORIAL.md`](TUTORIAL.md) builds one application step by step.
 - [Say that something worked](#say-that-something-worked)
 - [Give the window a sidebar](#give-the-window-a-sidebar)
 - [Offer a dark mode setting](#offer-a-dark-mode-setting)
+- [Move things by dragging](#move-things-by-dragging)
+- [Edit a screen on a design surface](#edit-a-screen-on-a-design-surface)
+- [Suggest names in a formula](#suggest-names-in-a-formula)
+- [Let the user choose a file](#let-the-user-choose-a-file)
 - [Share state between pages](#share-state-between-pages)
 - [Adjust colours and spacing while the app runs](#adjust-colours-and-spacing-while-the-app-runs)
 - [Test a screen](#test-a-screen)
@@ -287,6 +291,187 @@ assert_eq!(ThemeControl::in_app(ui.ui()).theme().appearance, Appearance::Dark);
 ```
 
 Writing `Signal<Theme>` yourself does not work: the window sets it every frame.
+
+## Move things by dragging
+
+A `drag_source` carries a value of any type, and a `drop_target` accepts one
+type. The `drag_layer` around both draws what is being carried.
+
+```rust
+use silka::prelude::*;
+
+struct Customer(&'static str);
+
+fn mailing(_cx: &BuildCtx) -> View {
+    let drag = use_drag_state();
+    let invited = use_signal(|| "nobody");
+    let over = use_signal(|| false);
+
+    let source = drag_source(
+        &drag,
+        DragItem::new(Customer("Ana")).label("Ana"),
+        div().p_3().child(text("Ana").text_color(ColorToken::Label)),
+    );
+    let list = div()
+        .p_6()
+        .bg(if over.get() { ColorToken::AccentMuted } else { ColorToken::Surface })
+        .child(text(format!("Invited: {}", invited.get())).text_color(ColorToken::Label));
+    let target = drop_target::<Customer>(list).on_drag(move |e| match e.phase {
+        DropPhase::Enter => over.set(true),
+        DropPhase::Move => {}
+        DropPhase::Leave => over.set(false),
+        DropPhase::Drop => {
+            over.set(false);
+            invited.set(e.payload.0);
+        }
+    });
+    drag_layer(&drag, column([View::from(source), target.into()]))
+}
+
+let mut ui = app("Mailing").test(mailing);
+let (from, to) = (ui.require_center("Ana"), ui.require_center("Invited: nobody"));
+ui.drag(from, to, 4).settle();
+assert!(ui.has_label("Invited: Ana"));
+```
+
+Escape puts it back. With the keyboard, Space picks up, Tab goes from target to
+target and Space lets go; `on_activate` replaces that with something shorter.
+
+## Edit a screen on a design surface
+
+`design_node` gives a view a name. While a `design_surface` is active, the views
+in it are not used but pointed at: clicks and keys go to the surface, which says
+what was hit by name.
+
+```rust
+use silka::prelude::*;
+
+fn editor(_cx: &BuildCtx) -> View {
+    let editing = use_signal(|| true);
+    let selection = use_signal(|| None);
+    let saved = use_signal(|| 0);
+
+    let page = design_node(
+        "page",
+        column([
+            design_node("title", text("Customers").text_color(ColorToken::Label)),
+            design_node("save", button("Save").on_press(move || saved.update(|n| *n += 1))),
+        ]),
+    );
+    let surface = design_surface(page)
+        .active(editing.get())
+        .zoom(1.5)
+        .selection(selection.get().map(|tag| selected(tag).name("Button").resizable(true)))
+        .on_pointer(move |e| {
+            if e.phase == SurfacePhase::Down {
+                selection.set(e.innermost().cloned());
+            }
+        });
+    let chosen = selection.get().map_or("nothing".to_string(), |t| t.to_string());
+    column([
+        View::from(surface),
+        text(format!("Selected {chosen}, saved {}", saved.get())).into(),
+    ])
+    .into()
+}
+
+let mut ui = app("Editor").test(editor);
+let save = ui.tree().find_tag(&"save".into()).unwrap();
+let at = ui.tree().bounds(save).center();
+ui.click(at).settle();
+assert!(ui.has_label("Selected save, saved 0"), "{}", ui.access_dump());
+```
+
+A palette is a list of `drag_source`s. Put a `drop_target` around the surface,
+and ask `SurfaceHandle::place` which container the drop belongs in, and where.
+The gallery page "Design surface" is a complete small editor.
+
+## Suggest names in a formula
+
+A `combo_box` completes the whole value. Tell it where the caret is and it
+completes a word in the middle.
+
+```rust
+use silka::prelude::*;
+
+const NAMES: [&str; 3] = ["price", "price_with_tax", "quantity"];
+
+/// Where the word that ends at the caret begins.
+fn word_start(value: &str, caret: usize) -> usize {
+    let before = value.get(..caret).unwrap_or(value);
+    before
+        .rfind(|c: char| !c.is_alphanumeric() && c != '_')
+        .map_or(0, |i| i + before[i..].chars().next().map_or(1, char::len_utf8))
+}
+
+fn formula(_cx: &BuildCtx) -> View {
+    let value = use_signal(String::new);
+    let caret = use_signal(|| 0);
+    let list = use_signal(MenuState::new);
+
+    let now = value.get();
+    let start = word_start(&now, caret.get());
+    let word = now.get(start..caret.get()).unwrap_or("").to_string();
+    let hits = NAMES.into_iter().filter(|n| !word.is_empty() && n.starts_with(&word));
+
+    let field = combo_box(now)
+        .label("Formula")
+        .suggestions(hits)
+        .bind(list)
+        .on_change(move |s| value.set(s.to_string()))
+        .on_caret(move |at| caret.set(at))
+        .on_select(move |_, name| {
+            value.update(|v| v.replace_range(start..start + word.len(), name));
+            caret.set(start + name.len());
+        });
+    let mut layer = overlay_layer(column([field.field()]));
+    for panel in field.overlays() {
+        layer = layer.overlay(panel);
+    }
+    layer.into()
+}
+
+use silka::core::input::NamedKey;
+
+let mut ui = app("Formula").test(formula);
+ui.click_label("Formula").type_text(" * 2").settle();
+ui.key(NamedKey::Home).type_text("qu").settle();
+ui.key(NamedKey::ArrowDown).settle();
+ui.key(NamedKey::Enter).settle();
+assert!(ui.access_dump().contains("\"quantity * 2\""), "{}", ui.access_dump());
+// The caret is behind the name, so typing goes on there.
+ui.type_text(" + 1").settle();
+assert!(ui.access_dump().contains("\"quantity + 1 * 2\""), "{}", ui.access_dump());
+```
+
+## Let the user choose a file
+
+`file_field` shows the name and asks; `FileChooser` opens the system's dialog.
+Every `app` provides one.
+
+```rust
+use silka::platform::file_dialog;
+use silka::prelude::*;
+
+fn attachment(cx: &BuildCtx) -> View {
+    let files: FileChooser = cx.expect_env();
+    let path = use_signal(String::new);
+    file_field(path.get())
+        .label("Attachment")
+        .on_browse(move || {
+            let dialog = file_dialog().title("Attachment").filter("PDF", &["pdf"]);
+            files.pick_file(dialog, move |p| path.set(p.display().to_string()));
+        })
+        .on_clear(move || path.set(String::new()))
+        .into()
+}
+
+// No dialog opens in a test, but it shows that one was asked for.
+let mut ui = app("Letter").test(attachment);
+ui.click_label("Choose…").settle();
+let files: FileChooser = ui.ui().env().unwrap();
+assert_eq!(files.pending(), 1);
+```
 
 ## Share state between pages
 

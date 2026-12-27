@@ -115,6 +115,8 @@ pub enum Page {
     Select,
     /// Tier 2: files dropped on the window or picked in the native chooser.
     FileUpload,
+    /// Tier 2: the `file_field`.
+    FileField,
     /// Tier 3: the `tabs` catalogue (three variants on one engine).
     Tabs,
     /// Tier 3: the in-app `menu` catalogue (dropdown + context menu).
@@ -133,6 +135,8 @@ pub enum Page {
     Drawer,
     /// Tier 4: the `toast` stack.
     Toast,
+    /// Tier 4: the `banner`, a message in the page.
+    Banner,
     /// Tier 4: the `badge` tone matrix.
     Badge,
     /// Tier 4: determinate and indeterminate `progress`.
@@ -145,6 +149,8 @@ pub enum Page {
     List,
     /// Tier 5: the `card` surface vocabulary.
     Card,
+    /// Tier 5: the `stat` tile.
+    Stat,
     /// Tier 5: `accordion` / `collapsible`.
     Accordion,
     /// Tier 5: the `tag` chip — what a badge is not.
@@ -165,13 +171,17 @@ pub enum Page {
     Chart,
     /// Tier 6: the rich text editor.
     Wysiwyg,
+    /// Tier 6: drag and drop inside a window.
+    DragDrop,
+    /// Tier 6: the design surface, as a small visual editor.
+    DesignSurface,
     /// The interactive spring playground.
     Animation,
 }
 
 impl Page {
     /// Every page, in sidebar order (grouped by tier).
-    pub const ALL: [Page; 39] = [
+    pub const ALL: [Page; 44] = [
         Page::Counter,
         Page::Reactive,
         Page::Utility,
@@ -187,6 +197,7 @@ impl Page {
         Page::Slider,
         Page::Select,
         Page::FileUpload,
+        Page::FileField,
         Page::Tabs,
         Page::Menu,
         Page::Dialog,
@@ -196,10 +207,12 @@ impl Page {
         Page::HoverCard,
         Page::Drawer,
         Page::Toast,
+        Page::Banner,
         Page::Badge,
         Page::Progress,
         Page::Skeleton,
         Page::Card,
+        Page::Stat,
         Page::Accordion,
         Page::Tag,
         Page::Avatar,
@@ -210,6 +223,8 @@ impl Page {
         Page::Tree,
         Page::Chart,
         Page::Wysiwyg,
+        Page::DragDrop,
+        Page::DesignSurface,
         Page::Animation,
     ];
 
@@ -236,6 +251,11 @@ impl Page {
             Page::Slider => "slider",
             Page::Select => "select",
             Page::FileUpload => "file-upload",
+            Page::FileField => "file-field",
+            Page::Banner => "banner",
+            Page::Stat => "stat",
+            Page::DragDrop => "drag-drop",
+            Page::DesignSurface => "design-surface",
             Page::Tabs => "tabs",
             Page::Menu => "menu",
             Page::Dialog => "dialog",
@@ -282,6 +302,11 @@ impl Page {
             Page::Slider => "Slider",
             Page::Select => "Select",
             Page::FileUpload => crate::file_upload::TITLE,
+            Page::FileField => crate::file_field::TITLE,
+            Page::Banner => crate::banner::TITLE,
+            Page::Stat => crate::stat::TITLE,
+            Page::DragDrop => crate::drag_drop::TITLE,
+            Page::DesignSurface => crate::design_surface::TITLE,
             Page::Tabs => "Tabs",
             Page::Menu => "Menu & context menu",
             Page::Dialog => "Dialog & alert",
@@ -324,7 +349,8 @@ impl Page {
             | Page::Switch
             | Page::Slider
             | Page::Select
-            | Page::FileUpload => Group::Controls,
+            | Page::FileUpload
+            | Page::FileField => Group::Controls,
             Page::Tabs | Page::Menu => Group::Navigation,
             Page::Dialog
             | Page::Sheet
@@ -333,10 +359,12 @@ impl Page {
             | Page::HoverCard
             | Page::Drawer
             | Page::Toast
+            | Page::Banner
             | Page::Badge
             | Page::Progress
             | Page::Skeleton => Group::Overlay,
             Page::Card
+            | Page::Stat
             | Page::Accordion
             | Page::Tag
             | Page::Avatar
@@ -346,7 +374,7 @@ impl Page {
             | Page::Table
             | Page::Tree
             | Page::Chart => Group::Data,
-            Page::Wysiwyg => Group::Advanced,
+            Page::Wysiwyg | Page::DragDrop | Page::DesignSurface => Group::Advanced,
             Page::Animation => Group::Motion,
         }
     }
@@ -386,6 +414,8 @@ impl Page {
                 | Page::Select
                 | Page::Menu
                 | Page::Wysiwyg
+                | Page::DragDrop
+                | Page::DesignSurface
         )
     }
 
@@ -406,6 +436,11 @@ impl Page {
             "slider" => Page::Slider,
             "select" | "dropdown" => Page::Select,
             "file-upload" | "file_upload" | "upload" => Page::FileUpload,
+            "file-field" | "file_field" => Page::FileField,
+            "banner" => Page::Banner,
+            "stat" => Page::Stat,
+            "drag-drop" | "drag_drop" => Page::DragDrop,
+            "design-surface" | "design_surface" => Page::DesignSurface,
             "tabs" | "tab" => Page::Tabs,
             "menu" | "context-menu" | "context_menu" => Page::Menu,
             "dialog" | "alert" => Page::Dialog,
@@ -456,6 +491,11 @@ impl Page {
             Page::Slider => crate::slider::page(cx),
             Page::Select => crate::select::page(cx),
             Page::FileUpload => crate::file_upload::page(cx),
+            Page::FileField => crate::file_field::page(cx),
+            Page::Banner => crate::banner::page(cx),
+            Page::Stat => crate::stat::page(cx),
+            Page::DragDrop => crate::drag_drop::page(cx),
+            Page::DesignSurface => crate::design_surface::page(cx),
             Page::Tabs => crate::tabs::page(cx),
             Page::Menu => crate::menu::page(cx),
             Page::Dialog => crate::dialog::page(cx),
@@ -589,6 +629,7 @@ mod tests {
             "toast",
             "progress",
             "skeleton",
+            "banner",
             "badge",
             "hover-card",
             "drawer",
@@ -608,6 +649,7 @@ mod tests {
             "table",
             "tree",
             "card",
+            "stat",
             "accordion",
             "avatar",
             "tag",

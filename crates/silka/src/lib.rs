@@ -44,10 +44,12 @@
 )]
 
 mod app;
+mod file_chooser;
 pub mod prelude;
 mod scaffold;
 
 pub use app::{advance, app, App};
+pub use file_chooser::FileChooser;
 pub use scaffold::{appearance_button, navigation, scaffold, Navigation, Scaffold};
 
 pub use silka_platform::{PlatformError as Error, ThemeChoice, ThemeControl};

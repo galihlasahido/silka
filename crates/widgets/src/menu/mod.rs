@@ -898,11 +898,7 @@ fn layer_of(tree: &RenderTree, id: NodeId) -> Option<NodeId> {
 /// another node's geometry (`silka_core::tree`: a node never knows its own
 /// position).
 pub(crate) fn local_rect(tree: &RenderTree, id: NodeId) -> Rect {
-    let origin = layer_of(tree, id)
-        .map(|l| tree.global_offset(l))
-        .unwrap_or(Point::ZERO);
-    let g = tree.global_offset(id);
-    Rect::from_origin_size(Point::new(g.x - origin.x, g.y - origin.y), tree.size(id))
+    tree.rect_in(id, layer_of(tree, id).unwrap_or(tree.root()))
 }
 
 /// Advance every menu animation by one frame, then publish the geometry the

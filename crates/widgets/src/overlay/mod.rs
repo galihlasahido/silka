@@ -87,7 +87,7 @@ mod tests;
 use silka_core::animation::Tick;
 use silka_core::scheduler::Dirty;
 use silka_core::tree::{NodeId, RenderTree};
-use silka_paint::{Point, Rect};
+use silka_paint::Rect;
 
 pub use entry::{overlay, Barrier, Dismiss, OverlayBuilder, OverlayEntry, OverlayProps};
 pub use layer::{overlay_layer, InertBox, InertProps, LayerBuilder, LayerProps, OverlayLayer};
@@ -114,16 +114,7 @@ pub fn anchor_rect(tree: &RenderTree, trigger: NodeId, layer: NodeId) -> Anchor 
     if !tree.contains(trigger) || !tree.contains(layer) {
         return Anchor::None;
     }
-    let origin = tree.global_offset(layer);
-    let target = tree.global_offset(trigger);
-    Anchor::Rect(drawn_part(
-        tree,
-        trigger,
-        Rect::from_origin_size(
-            Point::new(target.x - origin.x, target.y - origin.y),
-            tree.size(trigger),
-        ),
-    ))
+    Anchor::Rect(drawn_part(tree, trigger, tree.rect_in(trigger, layer)))
 }
 
 /// The part of `rect` — the box of node `id`, in any coordinate space — that the

@@ -25,6 +25,7 @@ use crate::signals::Key;
 use super::constraints::BoxConstraints;
 use super::paint::{paint_tree, PaintCache, PaintCtx};
 use super::style::ItemStyle;
+use super::tag::ViewTag;
 
 // ---------------------------------------------------------------------------
 // IDs
@@ -290,6 +291,31 @@ pub trait RenderNode: AsAny {
         FocusPolicy::NONE
     }
 
+    /// True when this node takes all input of its subtree.
+    ///
+    /// Events normally reach the innermost node first. A node that answers yes
+    /// comes before its whole subtree instead: nothing below it is hit, hovered,
+    /// focused, tabbed to or read out by a screen reader, and pressing a button
+    /// in there presses this node. It also has to answer
+    /// [`HitBehavior::Opaque`], or a click on it reaches nobody.
+    ///
+    /// Scrolling is the exception: content that scrolls keeps scrolling, and
+    /// this node sees only what nothing inside wanted.
+    fn intercepts_input(&self) -> bool {
+        false
+    }
+
+    /// How much larger the children are shown than they were laid out.
+    ///
+    /// The children live in a coordinate space of their own that starts at this
+    /// node's top-left corner; hit-testing and bounds convert with this factor.
+    /// A node that answers anything but 1 has to paint its children inside
+    /// [`PaintCtx::with_transform`] with the same uniform scale, and report
+    /// [`Dirty::LAYOUT`] when the factor changes.
+    fn child_scale(&self) -> f32 {
+        1.0
+    }
+
     /// The cursor shape while the pointer is over this node.
     ///
     /// `None` means "whatever the node below me says". The router asks this
@@ -399,6 +425,11 @@ impl TextDirection {
 
 struct Node {
     key: Option<Key>,
+    /// The application's names for this node, the innermost view's first.
+    tags: Vec<ViewTag>,
+    /// [`RenderNode::child_scale`] as of the last layout; kept here because the
+    /// behaviour itself is out of the arena while it runs.
+    child_scale: f32,
     type_id: TypeId,
     parent: Option<NodeId>,
     children: Vec<NodeId>,
@@ -522,6 +553,8 @@ pub struct RenderTree {
     clear_color: Color,
     /// See [`RenderTree::set_measure_cache`]; always on outside tests.
     measure_cache: bool,
+    /// Some node scales its children, so positions need the slow walk.
+    scaled: bool,
 }
 
 impl Default for RenderTree {
@@ -548,6 +581,7 @@ impl RenderTree {
             direction: TextDirection::Ltr,
             clear_color: Color::TRANSPARENT,
             measure_cache: true,
+            scaled: false,
         };
         let root = tree.alloc(None, None, TypeId::of::<Root>(), Box::<Root>::default());
         tree.root = root;
@@ -660,6 +694,10 @@ impl RenderTree {
         let mut cur = Some(id);
         while let Some(c) = cur {
             let Some(n) = self.node(c) else { break };
+            if c != id && n.child_scale != 1.0 {
+                x *= n.child_scale;
+                y *= n.child_scale;
+            }
             x += n.offset.x;
             y += n.offset.y;
             cur = n.parent;
@@ -667,10 +705,92 @@ impl RenderTree {
         Point::new(x, y)
     }
 
+    /// How much larger this node is shown than it was laid out: the product of
+    /// every ancestor's [`RenderNode::child_scale`]. Almost always 1.
+    pub fn scale_of(&self, id: NodeId) -> f32 {
+        if !self.scaled {
+            return 1.0;
+        }
+        let mut scale = 1.0;
+        let mut cur = self.parent(id);
+        while let Some(n) = cur.and_then(|c| self.node(c)) {
+            scale *= n.child_scale;
+            cur = n.parent;
+        }
+        scale
+    }
+
+    /// [`RenderNode::child_scale`] as of the last layout.
+    pub(crate) fn child_scale(&self, id: NodeId) -> f32 {
+        self.node(id).map_or(1.0, |n| n.child_scale)
+    }
+
+    /// A window position in this node's own coordinates.
+    pub fn to_local(&self, id: NodeId, position: Point) -> Point {
+        let origin = self.global_offset(id);
+        let scale = self.scale_of(id);
+        Point::new(
+            (position.x - origin.x) / scale,
+            (position.y - origin.y) / scale,
+        )
+    }
+
+    /// The box of `id` in the coordinates of `space`, usually an ancestor.
+    pub fn rect_in(&self, id: NodeId, space: NodeId) -> Rect {
+        let b = self.bounds(id);
+        let scale = self.scale_of(space);
+        Rect::from_origin_size(
+            self.to_local(space, b.origin),
+            Size::new(b.size.width / scale, b.size.height / scale),
+        )
+    }
+
+    /// The tags of a node, the innermost view's first; usually none.
+    pub fn tags(&self, id: NodeId) -> &[ViewTag] {
+        self.node(id).map(|n| n.tags.as_slice()).unwrap_or(&[])
+    }
+
+    /// The first node in drawing order that carries `tag`.
+    pub fn find_tag(&self, tag: &ViewTag) -> Option<NodeId> {
+        self.node_ids()
+            .into_iter()
+            .find(|id| self.tags(*id).contains(tag))
+    }
+
+    /// Replace a node's tags. Only the view-diff layer calls this.
+    pub(crate) fn set_tags(&mut self, id: NodeId, tags: &[ViewTag]) {
+        let Some(node) = self.node_mut(id) else {
+            return;
+        };
+        if node.tags != tags {
+            node.tags.clear();
+            node.tags.extend_from_slice(tags);
+            // The node draws the same, but an ancestor may draw by tag.
+            self.mark_needs_paint(id);
+        }
+    }
+
+    /// True when an ancestor of `id` takes its input
+    /// ([`RenderNode::intercepts_input`]).
+    pub fn is_intercepted(&self, id: NodeId) -> bool {
+        let mut cur = self.parent(id);
+        while let Some(c) = cur {
+            if self.render(c).is_some_and(|r| r.intercepts_input()) {
+                return true;
+            }
+            cur = self.parent(c);
+        }
+        false
+    }
+
     /// A node's absolute box — this is the `bounds` used by a11y and
     /// hit-testing.
     pub fn bounds(&self, id: NodeId) -> Rect {
-        Rect::from_origin_size(self.global_offset(id), self.size(id))
+        let (size, scale) = (self.size(id), self.scale_of(id));
+        Rect::from_origin_size(
+            self.global_offset(id),
+            Size::new(size.width * scale, size.height * scale),
+        )
     }
 
     /// The constraints used by the last layout.
@@ -1060,7 +1180,7 @@ impl RenderTree {
     }
 
     /// Every live node, parents before children.
-    fn node_ids(&self) -> Vec<NodeId> {
+    pub fn node_ids(&self) -> Vec<NodeId> {
         let mut out = Vec::with_capacity(self.len());
         let mut stack = vec![self.root];
         while let Some(id) = stack.pop() {
@@ -1307,12 +1427,11 @@ impl RenderTree {
             node.constraints = Some(constraints);
         }
 
-        let mut render = self
-            .node_mut(id)
-            .expect("the node is alive")
-            .render
-            .take()
-            .expect("the render node is present");
+        let node = self.node_mut(id).expect("the node is alive");
+        let mut render = node.render.take().expect("the render node is present");
+        node.child_scale = sane_scale(render.child_scale());
+        let scaled = node.child_scale != 1.0;
+        self.scaled |= scaled;
         let size = {
             let mut ctx = LayoutCtx {
                 tree: self,
@@ -1397,6 +1516,8 @@ impl RenderTree {
     ) -> NodeId {
         let node = Node {
             key,
+            tags: Vec::new(),
+            child_scale: 1.0,
             type_id,
             parent,
             children: Vec::new(),
@@ -1529,6 +1650,27 @@ impl LayoutCtx<'_> {
         self.tree.direction
     }
 
+    /// How much larger this node will be shown than it is laid out
+    /// ([`RenderTree::scale_of`]). Bitmaps want that many more pixels.
+    pub fn scale(&self) -> f32 {
+        self.tree.scale_of(self.node)
+    }
+
+    /// Have the next layout of `child` visit every node below it.
+    ///
+    /// For an input that is not in the constraints: when the scale changes, text
+    /// has to be rasterised again although not one box changed.
+    pub fn invalidate_child(&mut self, child: NodeId) {
+        let mut stack = vec![child];
+        while let Some(id) = stack.pop() {
+            stack.extend_from_slice(self.tree.children(id));
+            if let Some(n) = self.tree.node_mut(id) {
+                n.needs_layout = true;
+                n.measured.clear();
+            }
+        }
+    }
+
     /// This node's children.
     pub fn children(&self) -> &[NodeId] {
         self.tree.children(self.node)
@@ -1644,6 +1786,15 @@ impl LayoutCtx<'_> {
             // caches record the absolute position they were built at.
             self.tree.mark_needs_paint(child);
         }
+    }
+}
+
+/// A factor that can be divided by.
+fn sane_scale(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
     }
 }
 

@@ -81,7 +81,7 @@ use super::event::{
     PointerId, PointerPhase, ScrollEvent,
 };
 use super::focus::{FocusChange, FocusDirection, FocusManager};
-use super::hit::{hit_test, HitEntry, HitTestResult};
+use super::hit::{hit_test, hit_test_scroll, HitEntry, HitTestResult};
 use super::velocity::{Velocity, VelocityTracker};
 
 // ---------------------------------------------------------------------------
@@ -122,6 +122,12 @@ pub enum CursorIcon {
     ResizeHorizontal,
     /// Vertical resize.
     ResizeVertical,
+    /// Diagonal resize between the top-left and the bottom-right corner.
+    ResizeNwSe,
+    /// Diagonal resize between the top-right and the bottom-left corner.
+    ResizeNeSw,
+    /// The thing under the pointer can be moved.
+    Move,
     /// The action is not allowed.
     NotAllowed,
 }
@@ -304,6 +310,7 @@ struct Sink {
 /// or reorder a node. Structure changes only through the view diff (§2), which
 /// is what keeps the arena consistent even when events arrive mid-frame.
 pub struct EventCtx<'a> {
+    tree: &'a RenderTree,
     node: NodeId,
     local: Point,
     size: Size,
@@ -317,6 +324,15 @@ impl EventCtx<'_> {
     /// The node currently handling the event.
     pub fn node(&self) -> NodeId {
         self.node
+    }
+
+    /// The tree as of the last frame, to look around in: what else is under the
+    /// pointer, how large something is.
+    ///
+    /// The node handling the event is missing from it
+    /// ([`RenderTree::render`] answers `None`); its geometry is there.
+    pub fn tree(&self) -> &RenderTree {
+        self.tree
     }
 
     /// The event position in the node's local coordinates (logical points).
@@ -335,6 +351,17 @@ impl EventCtx<'_> {
     /// The node's global box — used to compute the caret area for the IME.
     pub fn bounds(&self) -> Rect {
         self.bounds
+    }
+
+    /// A rectangle in the node's own coordinates, in window coordinates.
+    pub fn to_window(&self, local: Rect) -> Rect {
+        let scale = self.tree.scale_of(self.node);
+        Rect::new(
+            self.bounds.origin.x + local.origin.x * scale,
+            self.bounds.origin.y + local.origin.y * scale,
+            local.size.width * scale,
+            local.size.height * scale,
+        )
     }
 
     /// True when this node currently holds keyboard focus.
@@ -603,13 +630,39 @@ impl InputRouter {
         // one that has vanished cannot be, and `send_one` skips it quietly.
         let change = self.focus.prune(tree);
         self.apply_focus(tree, change, &mut out);
-        for state in self.pointers.values_mut() {
+        // Nodes an ancestor has begun to take the input of are still there, and
+        // would go on looking hovered or pressed if nobody told them.
+        let mut cut_off = Vec::new();
+        for (id, state) in &mut self.pointers {
+            let mut tell = |node: NodeId, phase: PointerPhase| {
+                let mut e = PointerEvent::new(phase, state.position, Duration::ZERO);
+                e.id = *id;
+                cut_off.push((node, e));
+            };
             if let Some(cap) = state.capture {
-                if !tree.contains(cap) {
+                let intercepted = tree.is_intercepted(cap);
+                if intercepted {
+                    tell(cap, PointerPhase::Cancel);
+                }
+                if intercepted || !tree.contains(cap) {
                     state.capture = None;
                 }
             }
-            state.hover.retain(|n| tree.contains(*n));
+            state.hover.retain(|n| {
+                let intercepted = tree.is_intercepted(*n);
+                if intercepted {
+                    tell(*n, PointerPhase::Leave);
+                }
+                !intercepted && tree.contains(*n)
+            });
+        }
+        if !cut_off.is_empty() {
+            let mut sink = Sink::default();
+            for (node, e) in cut_off {
+                let local = tree.to_local(node, e.position);
+                self.send_one(tree, node, local, &Event::Pointer(e), &mut sink);
+            }
+            self.apply(tree, sink, None, &mut out);
         }
         if let Some((owner, _)) = self.ime {
             if !tree.contains(owner) || !self.focus.is_focused(owner) {
@@ -730,8 +783,7 @@ impl InputRouter {
             // The local coordinates still mean something even though the point
             // is now outside the node — a widget working out "which side did
             // it leave by" needs them.
-            let origin = tree.global_offset(*node);
-            let local = Point::new(e.position.x - origin.x, e.position.y - origin.y);
+            let local = tree.to_local(*node, e.position);
             self.send_one(tree, *node, local, &Event::Pointer(e), &mut sink);
         }
         for entry in hit.path().iter().filter(|e| !old.contains(&e.node)) {
@@ -752,9 +804,12 @@ impl InputRouter {
     /// pointer is inside it) only has to update that state in `event`, and the
     /// answer here is already right within the same event.
     fn update_cursor(&mut self, tree: &RenderTree, id: PointerId, out: &mut Response) {
+        // Whoever holds the pointer decides first: something dragged across the
+        // window must not turn into a text cursor over every field on the way.
         let cursor = self
-            .hover_of(id)
+            .capture_of(id)
             .iter()
+            .chain(self.hover_of(id))
             .find_map(|n| tree.render(*n).and_then(|r| r.cursor()))
             .unwrap_or_default();
         if cursor != self.cursor {
@@ -768,7 +823,7 @@ impl InputRouter {
     fn scroll(&mut self, tree: &mut RenderTree, event: &ScrollEvent) -> Response {
         self.modifiers = event.modifiers;
         let mut out = Response::default();
-        let route = hit_test(tree, event.position).path().to_vec();
+        let route = hit_test_scroll(tree, event.position).path().to_vec();
         let mut sink = Sink::default();
         out.handled = self.send(tree, &route, &Event::Scroll(event.clone()), &mut sink);
         self.apply(tree, sink, None, &mut out);
@@ -928,6 +983,7 @@ impl InputRouter {
         // neither moves nor repaints anything.
         let earlier = std::mem::replace(&mut sink.dirty, Dirty::NONE);
         let mut ctx = EventCtx {
+            tree,
             node,
             local,
             size: tree.size(node),
@@ -1086,10 +1142,9 @@ fn route_from_node(tree: &RenderTree, node: NodeId, position: Point) -> Vec<HitE
         if !tree.contains(id) {
             break;
         }
-        let origin = tree.global_offset(id);
         route.push(HitEntry {
             node: id,
-            local: Point::new(position.x - origin.x, position.y - origin.y),
+            local: tree.to_local(id, position),
         });
         cur = tree.parent(id);
     }

@@ -1111,3 +1111,17 @@ fn wheel_is_quicker_than_scroll_to() {
     let travel = frames_to_arrive(&mut tree);
     assert!(wheel * 2 < travel, "wheel {wheel}, scroll_to {travel}");
 }
+
+#[test]
+fn a_horizontal_strip_in_a_vertical_page_is_as_tall_as_its_content() {
+    let t = theme();
+    let page =
+        |height: f32| scroll_view_in(&t, scroll_view_in(&t, fixed(900.0, height)).horizontal());
+    let mut tree = sample_tree(page(120.0));
+    let strip = nodes(&tree)[1];
+    assert_eq!(tree.size(strip), Size::new(SPACE.width, 120.0));
+    // Its height follows the content, so it is no boundary for the layout.
+    reconcile(&mut tree, page(200.0));
+    tree.layout(BoxConstraints::tight(SPACE));
+    assert_eq!(tree.size(strip), Size::new(SPACE.width, 200.0));
+}
