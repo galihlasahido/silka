@@ -35,7 +35,7 @@ use silka_core::input::{
 use silka_core::tree::{BoxConstraints, Decoration, FocusRing, LayoutCtx, PaintCtx, RenderNode};
 use silka_paint::{Color, CornerRadii, Corners, Insets, Point, Quad, Rect, Size};
 
-use crate::list::{ListMetrics, RowAction};
+use crate::list::{ListMetrics, RowAction, SelectAction};
 
 use super::column::{
     column_at, drop_index, handle_at, next_sort, offsets, reorder, solve_widths, CellAlign,
@@ -121,6 +121,9 @@ pub struct HeaderStyle {
     /// Header background — must be opaque: rows passing underneath must not
     /// show through while the header is sticky.
     pub background: Color,
+    /// Corners of the header background: the top corners of the table around it,
+    /// so that the header does not stick out of a rounded table.
+    pub corners: Corners,
     /// Background of the column heading under the pointer.
     pub hover: Color,
     /// Background of the column heading being pressed.
@@ -150,6 +153,7 @@ impl Default for HeaderStyle {
     fn default() -> Self {
         Self {
             background: Color::TRANSPARENT,
+            corners: Corners::SHARP,
             hover: Color::TRANSPARENT,
             pressed: Color::TRANSPARENT,
             separator: Color::TRANSPARENT,
@@ -188,6 +192,7 @@ pub struct TableBody {
     pub(super) style: TableStyle,
     pub(super) state: Option<TableState>,
     pub(super) on_activate: Option<RowAction>,
+    pub(super) on_select: Option<SelectAction>,
     /// Width of the scrollbar track at the edge that must **not** swallow
     /// clicks.
     pub(super) bar_inset: f32,
@@ -240,6 +245,7 @@ impl TableBody {
             style: props.style,
             state: Some(props.state),
             on_activate: props.on_activate.clone(),
+            on_select: props.on_select.clone(),
             bar_inset: props.bar_inset,
             lead_y: highlight_spring(props.spring),
             lead_alpha: highlight_spring(props.spring),
@@ -579,6 +585,9 @@ impl TableBody {
                     if selection.apply_click(row, p.modifiers, self.mode) {
                         self.set_selection(selection, true);
                     }
+                    if p.click_count != 2 {
+                        self.tell_selected();
+                    }
                 }
                 ctx.request_animation();
                 ctx.request_paint();
@@ -613,6 +622,12 @@ impl TableBody {
         }
     }
 
+    fn tell_selected(&self) {
+        if let Some(action) = self.on_select.clone() {
+            action.call(self.selection.lead().filter(|_| !self.selection.is_empty()));
+        }
+    }
+
     fn button(&mut self, ctx: &mut EventCtx<'_>, k: &KeyEvent) {
         if self.metrics.count == 0 || !self.mode.is_selectable() {
             return;
@@ -627,6 +642,7 @@ impl TableBody {
             let mut selection = self.selection.clone();
             selection.select_all(self.metrics.count);
             if self.set_selection(selection, true) {
+                self.tell_selected();
                 ctx.request_animation();
                 ctx.request_paint();
             }
@@ -637,6 +653,7 @@ impl TableBody {
         // Esc clears the selection — the escape hatch that is always there.
         if k.code.is(NamedKey::Escape) && m.is_empty() && !self.selection.is_empty() {
             if self.set_selection(Selection::default(), true) {
+                self.tell_selected();
                 ctx.request_animation();
                 ctx.request_paint();
             }
@@ -699,7 +716,9 @@ impl TableBody {
         let Some(index) = destination else { return };
         let mut selection = self.selection.clone();
         selection.apply_move(index, extend, self.mode);
-        self.set_selection(selection, true);
+        if self.set_selection(selection, true) {
+            self.tell_selected();
+        }
         // Scrolling to the active row is done by `sync`, which owns the tree.
         self.reveal = Some(index);
         ctx.request_animation();
@@ -1418,7 +1437,11 @@ impl RenderNode for TableHeaderBox {
     fn paint(&self, ctx: &mut PaintCtx<'_>) {
         let bounds = ctx.local_bounds();
         if self.style.background.a > 0.0 {
-            ctx.quad(Quad::new(bounds).background(self.style.background));
+            ctx.quad(
+                Quad::new(bounds)
+                    .background(self.style.background)
+                    .corners(self.style.corners),
+            );
         }
 
         let widths = self.column_widths();
@@ -1710,6 +1733,11 @@ impl RenderNode for TableCellBox {
         let y = ((dims.height - content.height) / 2.0).max(0.0);
         ctx.place_child(child, Point::new(self.padding.left + drag, y));
         dims
+    }
+
+    /// A text that is wider than its column ends there, not in the next one.
+    fn clips_children(&self) -> bool {
+        true
     }
 
     fn access(&self, node: &mut AccessNode) {

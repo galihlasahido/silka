@@ -193,6 +193,7 @@ pub struct Menu {
     state: MenuState,
     disabled: bool,
     chip: bool,
+    style: Option<MenuTriggerStyle>,
     shortcut_style: ShortcutStyle,
     spring: Spring,
     focus: FocusPolicy,
@@ -243,6 +244,7 @@ pub fn menu_in<E: Into<MenuEntry>>(
         state: MenuState::new(),
         disabled: false,
         chip: false,
+        style: None,
         shortcut_style: ShortcutStyle::PLATFORM,
         // `snappy` is how a macOS control feels: quick to arrive, almost no
         // bounce (WWDC23).
@@ -292,6 +294,13 @@ impl Menu {
     /// Disable the trigger (still announced by screen readers, as dimmed).
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Draw the trigger with these values instead of the theme's. Start from
+    /// [`trigger_style`](Self::trigger_style) and change what has to differ.
+    pub fn style(mut self, style: MenuTriggerStyle) -> Self {
+        self.style = Some(style);
         self
     }
 
@@ -450,6 +459,9 @@ impl Menu {
                 // A context region is as big as what it wraps.
                 drawn_height: None,
             };
+        }
+        if let Some(style) = self.style {
+            return style;
         }
         let radius = if self.chip {
             t.radius.full

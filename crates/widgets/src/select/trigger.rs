@@ -447,7 +447,14 @@ impl RenderNode for SelectTrigger {
             return constraints.constrain(Size::new(self.style.min_width, self.style.min_height));
         }
         let child = ctx.child(0);
-        let content = ctx.layout_child(child, constraints.deflate(insets).loosen());
+        // The padding above and below only says how high the box wants to be. In
+        // a box that is made lower than that, the text still has its whole line.
+        let sides = Insets {
+            top: 0.0,
+            bottom: 0.0,
+            ..insets
+        };
+        let content = ctx.layout_child(child, constraints.deflate(sides).loosen());
         let size = constraints.constrain(Size::new(
             (content.width + insets.horizontal()).max(self.style.min_width),
             (content.height + insets.vertical()).max(self.style.min_height),

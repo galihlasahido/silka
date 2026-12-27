@@ -27,6 +27,9 @@
 //!    retrying rather than reporting to the user.
 
 use core::fmt;
+use std::cell::RefCell;
+
+use silka_core::clipboard::TextClipboard;
 
 use crate::image::{ImageError, RgbaImage};
 
@@ -201,6 +204,33 @@ impl Clipboard {
     /// Empty the clipboard.
     pub fn clear(&mut self) -> Result<(), ClipboardError> {
         self.inner.clear().map_err(from_arboard)
+    }
+}
+
+/// The clipboard of the system for the text widgets of an application.
+///
+/// The handle is opened when it is first needed and kept: on X11 the copied text
+/// is served by the program that copied it, for as long as it holds one.
+#[derive(Default)]
+pub(crate) struct SystemText(RefCell<Option<Clipboard>>);
+
+impl SystemText {
+    fn with<T>(&self, work: impl FnOnce(&mut Clipboard) -> Result<T, ClipboardError>) -> Option<T> {
+        let mut held = self.0.borrow_mut();
+        if held.is_none() {
+            *held = clipboard().ok();
+        }
+        work(held.as_mut()?).ok()
+    }
+}
+
+impl TextClipboard for SystemText {
+    fn read(&self) -> Option<String> {
+        self.with(Clipboard::text)
+    }
+
+    fn write(&self, text: &str) -> bool {
+        self.with(|board| board.set_text(text)).is_some()
     }
 }
 

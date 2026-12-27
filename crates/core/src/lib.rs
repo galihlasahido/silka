@@ -339,6 +339,7 @@ pub mod access;
 pub mod animation;
 pub mod app;
 mod callback;
+pub mod clipboard;
 pub mod date;
 pub mod hot;
 pub mod input;

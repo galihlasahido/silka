@@ -10,6 +10,8 @@
 //! └───────────┴──────────────────────────────┘
 //! ```
 
+use std::rc::Rc;
+
 use silka_core::app::BuildCtx;
 use silka_core::signals::{use_signal, Key, Signal};
 use silka_core::tree::CrossAlign;
@@ -214,6 +216,7 @@ pub fn navigation<T: Clone + PartialEq + 'static>(selected: Signal<T>) -> Naviga
         heading: None,
         label: None,
         entries: Vec::new(),
+        on_select: None,
     }
 }
 
@@ -233,6 +236,7 @@ pub struct Navigation<T: 'static> {
     heading: Option<String>,
     label: Option<String>,
     entries: Vec<Entry<T>>,
+    on_select: Option<Rc<dyn Fn(T)>>,
 }
 
 impl<T: Clone + PartialEq + 'static> Navigation<T> {
@@ -251,6 +255,13 @@ impl<T: Clone + PartialEq + 'static> Navigation<T> {
     /// A caption over the items that follow.
     pub fn section(mut self, title: impl Into<String>) -> Self {
         self.entries.push(Entry::Section(title.into()));
+        self
+    }
+
+    /// Run this for a chosen entry instead of writing the signal, for an
+    /// application that decides itself whether the page may open.
+    pub fn on_select(mut self, select: impl Fn(T) + 'static) -> Self {
+        self.on_select = Some(Rc::new(select));
         self
     }
 
@@ -311,12 +322,16 @@ impl<T: Clone + PartialEq + 'static> Navigation<T> {
                     icon,
                     badge,
                 } => {
+                    let on_select = self.on_select.clone();
                     let mut item = sidebar_item(label)
                         .key(Key::num(index as i64))
                         .style(style)
                         .selected(target == current)
-                        .on_press(move || {
-                            selected.set_if_changed(target.clone());
+                        .on_press(move || match &on_select {
+                            Some(select) => select(target.clone()),
+                            None => {
+                                selected.set_if_changed(target.clone());
+                            }
                         });
                     if let Some(icon) = icon {
                         item = item.icon(icon);

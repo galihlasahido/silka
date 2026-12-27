@@ -455,7 +455,7 @@ impl RenderNode for DateFieldBox {
         ));
         ctx.place_child(
             child,
-            Point::new(p.left, ((size.height - content.height) * 0.5).max(p.top)),
+            Point::new(p.left, ((size.height - content.height) * 0.5).max(0.0)),
         );
         size
     }

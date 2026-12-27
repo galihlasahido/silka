@@ -731,6 +731,46 @@ fn focus_is_cleared_when_the_node_disappears() {
 }
 
 #[test]
+fn modals_take_focus_one_after_the_other_and_give_it_back() {
+    let modal = |name: &'static str| -> View {
+        interactive(interactive(fixed(80.0, 30.0)).label("inside"))
+            .focus_scope()
+            .key(name)
+            .into()
+    };
+    let button = || -> View { interactive(fixed(80.0, 30.0)).key("button").into() };
+    fn show<const N: usize>(
+        tree: &mut RenderTree,
+        router: &mut InputRouter,
+        views: [View; N],
+    ) -> Vec<NodeId> {
+        reconcile(tree, column(views));
+        tree.layout(BoxConstraints::loose(Size::new(400.0, 400.0)));
+        router.sync(tree);
+        tree.children(child(tree, &[0])).to_vec()
+    }
+    let (mut tree, mut router) = (RenderTree::new(), InputRouter::new());
+    let (t, r) = (&mut tree, &mut router);
+    let page = show(t, r, [button()]);
+
+    // Nothing had focus, so nothing gets it back.
+    let one = show(t, r, [button(), modal("one")]);
+    assert_eq!(r.focus().focused(), Some(one[1]));
+    show(t, r, [button()]);
+    assert_eq!(r.focus().focused(), None);
+
+    r.focus_node(t, Some(page[0]));
+    let one = show(t, r, [button(), modal("one")]);
+    assert_eq!(r.focus().focused(), Some(one[1]));
+    let two = show(t, r, [button(), modal("one"), modal("two")]);
+    assert_eq!(r.focus().focused(), Some(two[2]));
+    show(t, r, [button(), modal("one")]);
+    assert_eq!(r.focus().focused(), Some(one[1]));
+    show(t, r, [button()]);
+    assert_eq!(r.focus().focused(), Some(page[0]));
+}
+
+#[test]
 fn an_interactive_a11y_node_announces_click_and_focus() {
     let tree = sample_tree(
         interactive(fixed(100.0, 44.0)).label("Save"),

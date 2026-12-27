@@ -68,9 +68,6 @@
 //!
 //! ## Technical debt we know about
 //!
-//! - **Clipboard** (⌘C/⌘X/⌘V) is not wired up: `arboard` lives in
-//!   `silka-platform` (INTEGRASI-NATIVE §4) and this crate must not depend on
-//!   it. Those shortcuts are deliberately left to **bubble**.
 //! - **The caret does not blink** — same reason as in `text_field`: blinking
 //!   needs a timer that ticks forever, and that collides with "render only
 //!   when dirty" (§3.5).

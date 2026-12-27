@@ -18,6 +18,7 @@
 //! the line vs. the line above and below, with a goal column), Enter (submit
 //! vs. a new line), and Tab (focus navigation vs. an indent).
 
+use silka_core::clipboard;
 use silka_core::input::{KeyCode, KeyEvent, Modifiers, NamedKey};
 use silka_text::{Movement, TextEdit};
 
@@ -141,9 +142,9 @@ impl EditCaps {
 /// | ⌘A | select everything |
 /// | ⌘Z / ⇧⌘Z | undo / redo |
 ///
-/// What is deliberately **not** served: ⌘C/⌘X/⌘V, which are left to bubble to
-/// the shell (the clipboard lives in `silka-platform`, INTEGRASI-NATIVE §4),
-/// and Esc/Tab, which belong to overlays and focus navigation.
+/// What is deliberately **not** served: ⌘C/⌘X/⌘V, which are the business of
+/// [`handle_clipboard`], and Esc/Tab, which belong to overlays and focus
+/// navigation.
 ///
 /// ```
 /// use silka_core::input::{KeyCode, KeyEvent, Modifiers, NamedKey};
@@ -235,8 +236,7 @@ pub fn handle_key(edit: &mut TextEdit, key: &KeyEvent, caps: EditCaps) -> bool {
                 }
                 true
             }
-            // ⌘C/⌘X/⌘V are left to bubble: the clipboard lives in
-            // `silka-platform`.
+            // ⌘C/⌘X/⌘V: see `handle_clipboard`.
             _ => false,
         },
 
@@ -249,6 +249,80 @@ pub fn handle_key(edit: &mut TextEdit, key: &KeyEvent, caps: EditCaps) -> bool {
             true
         }
 
+        _ => false,
+    }
+}
+
+/// Copy, cut and paste (⌘C/⌘X/⌘V) for `edit`.
+///
+/// Returns `true` when the key was served. Copying with nothing selected is not:
+/// the key bubbles, so a list around the field can copy its row.
+///
+/// `secret` is for a field that hides its text. It can be pasted into, but
+/// nothing leaves it. `accept` drops the characters the field does not take. In
+/// a field of one line, a line break becomes a space.
+///
+/// ```
+/// use silka_core::input::{KeyCode, KeyEvent, Modifiers};
+/// use silka_text::TextEdit;
+/// use silka_widgets::editing::{handle_clipboard, EditCaps};
+/// use std::time::Duration;
+///
+/// let press = |c| {
+///     KeyEvent::pressed(KeyCode::Character(c), Duration::ZERO).modifiers(Modifiers::COMMAND)
+/// };
+/// let mut from = TextEdit::new("silk");
+/// from.select_all();
+/// assert!(handle_clipboard(&mut from, &press('x'), EditCaps::EDITABLE, false, |_| true));
+/// assert_eq!(from.text(), "");
+///
+/// let mut to = TextEdit::new("");
+/// assert!(handle_clipboard(&mut to, &press('v'), EditCaps::EDITABLE, false, |_| true));
+/// assert_eq!(to.text(), "silk");
+/// ```
+pub fn handle_clipboard(
+    edit: &mut TextEdit,
+    key: &KeyEvent,
+    caps: EditCaps,
+    secret: bool,
+    accept: impl Fn(char) -> bool,
+) -> bool {
+    let KeyCode::Character(c) = key.code else {
+        return false;
+    };
+    if key.modifiers != Modifiers::COMMAND {
+        return false;
+    }
+    match c.to_ascii_lowercase() {
+        c @ ('c' | 'x') => {
+            let cut = c == 'x';
+            let range = edit.selection().range();
+            if secret || range.is_empty() || (cut && !caps.editable) {
+                return false;
+            }
+            // Not removed when it could not be copied.
+            if clipboard::write_text(&edit.text()[range]) && cut {
+                edit.delete_backward();
+            }
+            true
+        }
+        'v' if caps.editable => {
+            let Some(text) = clipboard::read_text() else {
+                return true;
+            };
+            let mut text = text.replace("\r\n", "\n");
+            if !edit.is_multiline() {
+                text = text
+                    .trim_end_matches(['\n', '\r'])
+                    .replace(['\n', '\r'], " ");
+            }
+            text.retain(accept);
+            // Nothing usable must not remove what is selected.
+            if !text.is_empty() {
+                edit.insert(&text);
+            }
+            true
+        }
         _ => false,
     }
 }
@@ -342,6 +416,88 @@ mod tests {
             &button(KeyCode::Character('a'), Modifiers::COMMAND),
             EditCaps::EDITABLE
         ));
+    }
+
+    fn command(c: char) -> KeyEvent {
+        button(KeyCode::Character(c), Modifiers::COMMAND)
+    }
+
+    #[test]
+    fn a_secret_and_a_read_only_text_keep_what_they_have() {
+        clipboard::write_text("before");
+        let mut e = TextEdit::new("password");
+        e.select_all();
+        for c in ['c', 'x'] {
+            assert!(!handle_clipboard(
+                &mut e,
+                &command(c),
+                EditCaps::EDITABLE,
+                true,
+                |_| true
+            ));
+        }
+        for c in ['x', 'v'] {
+            assert!(!handle_clipboard(
+                &mut e,
+                &command(c),
+                EditCaps::READ_ONLY,
+                false,
+                |_| true
+            ));
+        }
+        assert_eq!(e.text(), "password");
+        assert_eq!(clipboard::read_text().as_deref(), Some("before"));
+        // Copying changes nothing, so it is always possible.
+        assert!(handle_clipboard(
+            &mut e,
+            &command('c'),
+            EditCaps::READ_ONLY,
+            false,
+            |_| true
+        ));
+        assert_eq!(clipboard::read_text().as_deref(), Some("password"));
+    }
+
+    #[test]
+    fn pasted_text_is_made_to_fit_the_field() {
+        let paste = |text: &str, multiline: bool, accept: fn(char) -> bool| {
+            clipboard::write_text(text);
+            let mut e = TextEdit::new("old").multiline(multiline);
+            e.select_all();
+            assert!(handle_clipboard(
+                &mut e,
+                &command('v'),
+                EditCaps::EDITABLE,
+                false,
+                accept
+            ));
+            e.text().to_string()
+        };
+        assert_eq!(paste("a\r\nb\r\n", false, |_| true), "a b");
+        assert_eq!(paste("a\r\nb\r\n", true, |_| true), "a\nb\n");
+        assert_eq!(paste("1 234 pcs\n", false, |c| c.is_ascii_digit()), "1234");
+        // Nothing of it can be used: the selection stays.
+        assert_eq!(paste("none", false, |c| c.is_ascii_digit()), "old");
+    }
+
+    #[test]
+    fn a_failed_copy_does_not_lose_the_text() {
+        struct Broken;
+        impl clipboard::TextClipboard for Broken {
+            fn read(&self) -> Option<String> {
+                None
+            }
+            fn write(&self, _: &str) -> bool {
+                false
+            }
+        }
+        clipboard::install(Rc::new(Broken));
+        let mut e = TextEdit::new("kept");
+        e.select_all();
+        for c in ['x', 'v'] {
+            handle_clipboard(&mut e, &command(c), EditCaps::EDITABLE, false, |_| true);
+        }
+        assert_eq!(e.text(), "kept");
     }
 
     #[test]

@@ -461,9 +461,13 @@ impl WindowConfig {
         self
     }
 
-    /// The theme as configured so far, before any OS setting is folded in.
+    /// The theme as configured so far, before any OS setting is folded in. An
+    /// accent the application chose itself is part of it.
     pub fn configured_theme(&self) -> Theme {
-        self.theme
+        match self.accent.color(None) {
+            Some(accent) => self.theme.with_accent(accent),
+            None => self.theme,
+        }
     }
 
     /// Change only the preset; the appearance keeps following its current
@@ -1084,6 +1088,9 @@ impl WindowConfig {
         let event_loop = EventLoop::<ShellEvent>::with_user_event()
             .build()
             .map_err(|e| PlatformError::EventLoop(e.to_string()))?;
+        // Only a real window: a headless application must not change what the
+        // user has copied.
+        silka_core::clipboard::install(std::rc::Rc::new(crate::clipboard::SystemText::default()));
         let proxy = event_loop.create_proxy();
         let mut shell = Shell::new(self, proxy);
         event_loop
@@ -2939,6 +2946,9 @@ mod tests {
         let app = headless_app(theme, |_cx| silka_core::view::fixed(1.0, 1.0).into());
         let c = connect_runtime(window("Test"), app, |_, _| Dirty::NONE);
         assert_eq!(c.configured_theme(), theme);
+        let accent = Color::hex(0x7C3AED);
+        let branded = window("Test").accent(accent).configured_theme();
+        assert_eq!(branded.color.accent, accent);
         assert_eq!(
             c.appearance_source,
             AppearanceSource::System,

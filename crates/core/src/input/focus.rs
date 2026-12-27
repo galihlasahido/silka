@@ -110,6 +110,11 @@ impl FocusPolicy {
         ..Self::NONE
     };
 
+    /// True for a modal: a trap that takes focus itself.
+    pub const fn is_modal(self) -> bool {
+        self.scope && self.focusable
+    }
+
     /// A focus trap for a modal overlay.
     pub const SCOPE: Self = Self {
         scope: true,
@@ -254,6 +259,27 @@ pub fn is_focusable(tree: &RenderTree, node: NodeId) -> bool {
         && !tree.is_intercepted(node)
 }
 
+/// `node` and everything around it, from the inside out.
+fn with_ancestors(tree: &RenderTree, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    core::iter::successors(Some(node), |id| tree.parent(*id))
+}
+
+/// The modal dialog in front: the last trap in the tree that takes focus itself.
+fn front_modal(tree: &RenderTree, id: NodeId) -> Option<NodeId> {
+    let render = tree.render(id)?;
+    let policy = render.focus_policy();
+    if policy.skip_subtree {
+        return None;
+    }
+    if !render.intercepts_input() {
+        let inner = tree.children(id).iter().rev();
+        if let Some(found) = inner.copied().find_map(|child| front_modal(tree, child)) {
+            return Some(found);
+        }
+    }
+    (policy.is_modal() && !tree.is_intercepted(id)).then_some(id)
+}
+
 // ---------------------------------------------------------------------------
 // FocusManager
 // ---------------------------------------------------------------------------
@@ -286,6 +312,10 @@ pub fn is_focusable(tree: &RenderTree, node: NodeId) -> bool {
 #[derive(Debug, Clone, Default)]
 pub struct FocusManager {
     focused: Option<NodeId>,
+    /// What had focus before each open modal took it, to give it back.
+    before: Vec<NodeId>,
+    /// The modal in front after the last diff.
+    modal: Option<NodeId>,
 }
 
 impl FocusManager {
@@ -348,14 +378,58 @@ impl FocusManager {
     }
 
     /// Drop focus that points at a dead node or one that stopped being
-    /// focusable.
+    /// focusable, and move it when another modal comes to the front.
     ///
     /// Called after every diff: nodes can disappear at any time, and focus
-    /// pointing at a grave leaves the keyboard completely dead.
+    /// pointing at a grave leaves the keyboard completely dead. A modal that
+    /// opens gets the focus as a whole, so that Escape reaches it, Tab goes to
+    /// its first element and Return no longer presses the button behind it. When
+    /// it closes, focus returns to where it was.
     pub fn prune(&mut self, tree: &RenderTree) -> FocusChange {
-        match self.focused {
-            Some(id) if !tree.contains(id) || !is_focusable(tree, id) => self.clear(),
-            _ => FocusChange::NONE,
+        let valid = self.focused.filter(|id| is_focusable(tree, *id));
+        let modal = front_modal(tree, tree.root());
+        let changed = modal != self.modal;
+        self.modal = modal;
+        if !changed {
+            match (valid, modal) {
+                (Some(_), _) => return FocusChange::NONE,
+                (None, None) => return self.clear(),
+                (None, Some(_)) => {}
+            }
+        }
+        // Focus may only be inside the modal, or anywhere that is not skipped.
+        let allowed = |node: NodeId| {
+            is_focusable(tree, node)
+                && match modal {
+                    Some(modal) => with_ancestors(tree, node).any(|id| id == modal),
+                    None => !with_ancestors(tree, node).any(|id| {
+                        tree.render(id)
+                            .is_some_and(|render| render.focus_policy().skip_subtree)
+                    }),
+                }
+        };
+        let lost = self.focused;
+        self.before
+            .retain(|id| tree.contains(*id) && Some(*id) != lost);
+        let back = self.before.iter().rposition(|id| allowed(*id));
+        let target = match (valid, back) {
+            (Some(focused), _) if allowed(focused) => Some(focused),
+            (_, Some(at)) => {
+                let target = self.before[at];
+                self.before.truncate(at);
+                Some(target)
+            }
+            _ => {
+                self.before.extend(valid);
+                modal
+            }
+        };
+        if modal.is_none() {
+            self.before.clear();
+        }
+        match target {
+            Some(target) => self.focus(tree, Some(target)),
+            None => self.clear(),
         }
     }
 

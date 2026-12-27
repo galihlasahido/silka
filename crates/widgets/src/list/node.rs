@@ -73,6 +73,35 @@ impl core::fmt::Debug for RowAction {
     }
 }
 
+/// What a list or a table tells about the user's selection: the row, or `None`
+/// when it was cleared. Compared by identity, like [`RowAction`].
+#[derive(Clone)]
+pub struct SelectAction(Rc<dyn Fn(Option<usize>)>);
+
+impl SelectAction {
+    /// Wrap a closure into a selection action.
+    pub fn new(f: impl Fn(Option<usize>) + 'static) -> Self {
+        Self(Rc::new(f))
+    }
+
+    /// Run the action.
+    pub fn call(&self, index: Option<usize>) {
+        (self.0)(index)
+    }
+}
+
+impl PartialEq for SelectAction {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl core::fmt::Debug for SelectAction {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("SelectAction")
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Style
 // ---------------------------------------------------------------------------
@@ -151,6 +180,7 @@ pub struct ListBody {
     pub(super) style: ListStyle,
     pub(super) state: Option<ListState>,
     pub(super) on_activate: Option<RowAction>,
+    pub(super) on_select: Option<SelectAction>,
     /// Width of the scrollbar track on the right edge that must **not**
     /// swallow clicks.
     pub(super) bar_inset: f32,
@@ -215,6 +245,7 @@ impl ListBody {
             style: props.style,
             state: Some(props.state),
             on_activate: props.on_activate.clone(),
+            on_select: props.on_select.clone(),
             bar_inset: props.bar_inset,
             cell_y: highlight_spring(props.spring),
             cell_alpha: highlight_spring(props.spring),
@@ -496,6 +527,9 @@ impl ListBody {
                 if self.selectable {
                     ctx.request_focus();
                     self.select(Some(row), true);
+                    if p.click_count != 2 {
+                        self.tell_selected();
+                    }
                 }
                 ctx.request_animation();
                 ctx.request_paint();
@@ -537,6 +571,12 @@ impl ListBody {
         }
     }
 
+    fn tell_selected(&self) {
+        if let Some(action) = self.on_select.clone() {
+            action.call(self.selected);
+        }
+    }
+
     fn button(&mut self, ctx: &mut EventCtx<'_>, k: &KeyEvent) {
         // Without selection, arrows/Page/Home/End are none of the list's
         // business: they **bubble** up to the `scroll_view` above and scroll
@@ -564,7 +604,9 @@ impl ListBody {
             _ => None,
         };
         let Some(index) = destination else { return };
-        self.select(Some(index), true);
+        if self.select(Some(index), true) {
+            self.tell_selected();
+        }
         // Scrolling to the selected row is done by `sync`, which holds the tree.
         self.reveal = Some(index);
         ctx.request_animation();

@@ -55,11 +55,6 @@
 //!
 //! ## Technical debt we know about
 //!
-//! - **Clipboard** (⌘C/⌘X/⌘V) is not wired up yet: `arboard` lives in
-//!   `silka-platform` (INTEGRASI-NATIVE §4) and this crate must not depend on
-//!   it. Those shortcuts are deliberately **left to bubble** upward rather than
-//!   swallowed in silence, so the shell can serve them later without a single
-//!   line changing here.
 //! - **The caret does not blink.** Blinking needs a timer that ticks forever,
 //!   and that collides with the "render only when dirty" promise (§3.5) until
 //!   the scheduler grows a proper timer path.
@@ -256,6 +251,8 @@ pub struct TextFieldBox {
     // -- the sections at the two ends --
     sections: Sections,
     accept: Option<CharFilter>,
+    /// Dots are shown and announced instead of the contents.
+    masked: bool,
     /// What the sections take off the text's box, on screen sides.
     section_insets: Insets,
 }
@@ -269,6 +266,13 @@ impl PartialEq for CharFilter {
     fn eq(&self, other: &Self) -> bool {
         self.0 as usize == other.0 as usize
     }
+}
+
+/// What stands for one character of a password.
+const MASK: char = '\u{2022}';
+
+fn mask(text: &str) -> String {
+    text.chars().map(|_| MASK).collect()
 }
 
 /// What sits at the ends of a field, inside its frame.
@@ -370,13 +374,51 @@ impl TextFieldBox {
         ((self.size.height - row) / 2.0).max(self.padding.top)
     }
 
+    /// What is drawn: the contents, or one dot for each character of a
+    /// password.
+    fn shown_text(&self) -> String {
+        let text = self.edit.display_text();
+        if self.masked {
+            mask(&text)
+        } else {
+            text.into_owned()
+        }
+    }
+
+    /// A place in the contents as a place in [`Self::shown_text`].
+    fn shown_index(&self, index: usize) -> usize {
+        if !self.masked {
+            return index;
+        }
+        let text = self.edit.display_text();
+        text.char_indices()
+            .take_while(|(at, _)| *at < index)
+            .count()
+            * MASK.len_utf8()
+    }
+
+    fn shown_range(&self, range: core::ops::Range<usize>) -> core::ops::Range<usize> {
+        self.shown_index(range.start)..self.shown_index(range.end)
+    }
+
+    /// The other way around: a place in what is drawn as one in the contents.
+    fn typed_index(&self, shown: usize) -> usize {
+        if !self.masked {
+            return shown;
+        }
+        let text = self.edit.display_text();
+        text.char_indices()
+            .nth(shown / MASK.len_utf8())
+            .map_or(text.len(), |(at, _)| at)
+    }
+
     /// Re-shape when the visible text or the screen resolution changes.
     ///
     /// Two valid reasons, and only two — the same rule as [`crate::text`]: the
     /// contents changed, or the scale factor changed (glyph bitmaps are tied to
     /// resolution).
     fn ensure_shape(&mut self) {
-        let shown = self.edit.display_text().into_owned();
+        let shown = self.shown_text();
         let empty = shown.is_empty();
         let shaped_one = if empty {
             self.placeholder.clone()
@@ -416,7 +458,7 @@ impl TextFieldBox {
             return empty;
         }
         match &self.layout {
-            Some(l) => l.caret(self.edit.display_selection().focus),
+            Some(l) => l.caret(self.shown_index(self.edit.display_selection().focus)),
             None => empty,
         }
     }
@@ -483,7 +525,7 @@ impl TextFieldBox {
 
         self.selection = match (&self.layout, self.showing_placeholder) {
             (Some(l), false) => l
-                .selection_rects(self.edit.display_selection().range())
+                .selection_rects(self.shown_range(self.edit.display_selection().range()))
                 .into_iter()
                 .filter_map(|r| drag(r).intersect(view_area))
                 .collect(),
@@ -494,7 +536,7 @@ impl TextFieldBox {
         // shape every OS uses to mark "this isn't final yet" (§3.8).
         self.preedit = match (&self.layout, self.edit.preedit_range()) {
             (Some(l), Some(r)) => l
-                .selection_rects(r)
+                .selection_rects(self.shown_range(r))
                 .into_iter()
                 .filter_map(|k| {
                     let g = drag(k);
@@ -544,7 +586,9 @@ impl TextFieldBox {
             // Single line: however high the click lands, it's the same line.
             self.style.line_height_px() / 2.0,
         );
-        self.layout.as_ref().map_or(0, |l| l.hit(point))
+        self.layout
+            .as_ref()
+            .map_or(0, |l| self.typed_index(l.hit(point)))
     }
 
     /// The decoration for the current state — the result of **spring
@@ -690,7 +734,10 @@ impl TextFieldBox {
         // the very same function, which is what keeps the two widgets from
         // drifting apart key by key.
         let caps = EditCaps::new(self.editable());
-        let mut handled = editing::handle_key(&mut self.edit, k, caps);
+        let accept = self.accept;
+        let accept = |c| accept.map_or(true, |filter| filter.0(c));
+        let mut handled = editing::handle_key(&mut self.edit, k, caps)
+            || editing::handle_clipboard(&mut self.edit, k, caps, self.masked, accept);
 
         if !handled {
             match &k.code {
@@ -795,10 +842,11 @@ impl TextFieldBox {
                     // Double-click = one word, triple-click = everything — the
                     // timing thresholds belong to the framework
                     // (`ClickConfig`), so they match across all three OSes.
-                    2 => {
+                    // Selecting a word of a password would tell where it ends.
+                    2 if !self.masked => {
                         self.edit.select_word_at(index);
                     }
-                    n if n >= 3 => {
+                    n if n >= 2 => {
                         self.edit.select_all();
                     }
                     _ => {
@@ -983,17 +1031,22 @@ impl RenderNode for TextFieldBox {
         node.label.clone_from(&self.label);
         // The value read out is the committed one — not a preedit that is
         // still half-formed.
-        node.value = Some(self.edit.text().to_string());
+        let value = if self.masked {
+            mask(self.edit.text())
+        } else {
+            self.edit.text().to_string()
+        };
         // Where the caret stands and how far the selection reaches — in
         // characters, the unit assistive technology counts in. Without this a
         // screen reader can only re-read the whole value after every keystroke
         // instead of following the caret (§3.8).
         let s = self.edit.selection();
         node.text_selection = Some(AccessTextSelection::from_bytes(
-            self.edit.text(),
-            s.anchor,
-            s.focus,
+            &value,
+            self.shown_index(s.anchor),
+            self.shown_index(s.focus),
         ));
+        node.value = Some(value);
         node.disabled = self.disabled;
         if !self.disabled {
             node.actions |= AccessActions::CLICK | AccessActions::FOCUS;
@@ -1195,6 +1248,7 @@ pub struct TextFieldProps {
     frameless: bool,
     sections: Sections,
     accept: Option<CharFilter>,
+    masked: bool,
 }
 
 impl ViewNode for TextFieldProps {
@@ -1250,6 +1304,7 @@ impl ViewNode for TextFieldProps {
             preedit: Vec::new(),
             sections: self.sections,
             accept: self.accept,
+            masked: self.masked,
             section_insets: Insets::all(0.0),
         })
     }
@@ -1295,6 +1350,10 @@ impl ViewNode for TextFieldProps {
             dirty |= Dirty::LAYOUT | Dirty::PAINT;
         }
         n.accept = self.accept;
+        if n.masked != self.masked {
+            n.masked = self.masked;
+            dirty |= Dirty::LAYOUT | Dirty::PAINT;
+        }
         if n.corners != self.corners
             || n.color != self.color
             || n.placeholder_color != self.placeholder_color
@@ -1511,6 +1570,7 @@ pub fn text_field_in(fonts: &Fonts, theme: &Theme, value: impl Into<String>) -> 
                 ..Sections::default()
             },
             accept: None,
+            masked: false,
         },
         key: None,
         leading: None,
@@ -1552,6 +1612,13 @@ impl TextField {
     /// read out.
     pub fn disabled(self, disabled: bool) -> Self {
         self.map(move |x| x.disabled = disabled)
+    }
+
+    /// Show and announce a dot for each character: for passwords.
+    ///
+    /// `on_change` and `on_submit` still get what was typed.
+    pub fn masked(self, masked: bool) -> Self {
+        self.map(|p| p.masked = masked)
     }
 
     /// The contents can be selected and copied, but not changed.

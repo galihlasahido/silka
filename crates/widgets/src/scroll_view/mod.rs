@@ -263,6 +263,8 @@ pub struct ScrollView {
     viewport: Size,
     /// No limit across the scroll axis: that side is as large as the content.
     fits_content: bool,
+    /// The content is at least as large as the viewport along the scroll axis.
+    fill_viewport: bool,
     /// Content size along the scroll axis from the last layout.
     content: f32,
     /// How long there has been no scroll interaction (for auto-hide).
@@ -338,6 +340,7 @@ impl Default for ScrollView {
                 .decorative(),
             viewport: Size::ZERO,
             fits_content: false,
+            fill_viewport: false,
             content: 0.0,
             idle: Duration::ZERO,
             focused: false,
@@ -977,6 +980,12 @@ impl RenderNode for ScrollView {
             Axis::Vertical => BoxConstraints::new(size.width, size.width, 0.0, f32::INFINITY),
             Axis::Horizontal => BoxConstraints::new(0.0, f32::INFINITY, size.height, size.height),
         };
+        if self.fill_viewport {
+            match self.axis {
+                Axis::Vertical => child_limit.min_height = size.height,
+                Axis::Horizontal => child_limit.min_width = size.width,
+            }
+        }
         if self.fits_content {
             match self.axis {
                 Axis::Vertical => child_limit.max_width = f32::INFINITY,
@@ -1039,8 +1048,21 @@ impl RenderNode for ScrollView {
     }
 
     fn paint(&self, ctx: &mut PaintCtx<'_>) {
-        ctx.decorate(&self.decoration);
+        // The border goes above the content, which would cover it otherwise:
+        // the clip is a rectangle and knows nothing about round corners.
+        let decoration = self.decoration;
+        ctx.decorate(&Decoration {
+            border_width: 0.0,
+            ..decoration
+        });
         ctx.paint_children();
+        if decoration.border_width > 0.0 && decoration.border_color.a > 0.0 {
+            ctx.quad(
+                Quad::new(ctx.local_bounds())
+                    .corners(decoration.corners)
+                    .border(decoration.border_width, decoration.border_color),
+            );
+        }
 
         // The scrollbar is drawn **above** the content and **outside** the
         // child clip: it floats, it does not scroll along.
@@ -1175,6 +1197,7 @@ pub struct ScrollProps {
     label: Option<String>,
     spring: Spring,
     motion: MotionRole,
+    fill_viewport: bool,
 }
 
 impl Decorated for ScrollProps {
@@ -1209,6 +1232,7 @@ impl ViewNode for ScrollProps {
             offset: self.spring_value(),
             travel: self.spring,
             controlled: self.scroll,
+            fill_viewport: self.fill_viewport,
             ..ScrollView::default()
         })
     }
@@ -1222,6 +1246,10 @@ impl ViewNode for ScrollProps {
         if n.axis != self.axis {
             n.axis = self.axis;
             n.drag.set_axis(DragAxis::from(self.axis));
+            dirty |= Dirty::LAYOUT | Dirty::PAINT;
+        }
+        if n.fill_viewport != self.fill_viewport {
+            n.fill_viewport = self.fill_viewport;
             dirty |= Dirty::LAYOUT | Dirty::PAINT;
         }
         if n.line_height != self.line_height {
@@ -1346,6 +1374,7 @@ pub fn scroll_view_in(theme: &Theme, child: impl Into<View>) -> ScrollBuilder {
             label: None,
             spring: Spring::smooth(),
             motion: MotionRole::Decorative,
+            fill_viewport: false,
         },
         child: child.into(),
     }
@@ -1480,6 +1509,12 @@ impl ScrollBuilder {
     /// Another name for [`ScrollBuilder::bar_style`].
     pub fn bar(self, bar: ScrollbarStyle) -> Self {
         self.bar_style(bar)
+    }
+
+    /// Make the content at least as large as the viewport, so that a short page
+    /// can still put something in the middle or at the bottom of the window.
+    pub fn fill_viewport(self) -> Self {
+        self.map(|p| p.fill_viewport = true)
     }
 
     /// Turn off the rubber band (lists that must feel "rigid", e.g. data

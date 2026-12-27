@@ -29,13 +29,13 @@ use silka_core::scheduler::Dirty;
 use silka_core::signals::Key;
 use silka_core::tree::{Decoration, FocusRing, RenderNode};
 use silka_core::view::{pad, Builder, View, ViewNode};
-use silka_paint::{Color, Corners, Insets, ShadowPair};
+use silka_paint::{Color, CornerRadii, Corners, Insets, ShadowPair};
 use silka_text::FontWeight;
 use silka_theme::{ControlToken, SpaceToken, Theme};
 
 use crate::button::MIN_HIT_TARGET;
 use crate::fonts::Fonts;
-use crate::list::{ListMetrics, RowAction};
+use crate::list::{ListMetrics, RowAction, SelectAction};
 use crate::scroll_view::{scroll_view_in, Scrollbar, ScrollbarStyle};
 use crate::text::text_in;
 
@@ -86,6 +86,7 @@ pub struct TableProps {
     pub(super) style: TableStyle,
     pub(super) state: TableState,
     pub(super) on_activate: Option<RowAction>,
+    pub(super) on_select: Option<SelectAction>,
     pub(super) bar_inset: f32,
     pub(super) spring: Spring,
 }
@@ -161,6 +162,7 @@ impl ViewNode for TableProps {
             n.set_spring(self.spring);
         }
         n.on_activate.clone_from(&self.on_activate);
+        n.on_select.clone_from(&self.on_select);
         dirty
     }
 }
@@ -306,6 +308,7 @@ pub struct TableBuilder {
     scrollbar: Scrollbar,
     bar: ScrollbarStyle,
     on_activate: Option<RowAction>,
+    on_select: Option<SelectAction>,
     on_sort: Option<SortAction>,
     spring: Spring,
 }
@@ -402,6 +405,7 @@ where
         },
         header_style: HeaderStyle {
             background: theme.color.surface,
+            corners: Corners::SHARP,
             hover: theme.color.surface_hover,
             pressed: theme.color.surface_pressed,
             separator: theme.color.separator,
@@ -418,6 +422,7 @@ where
         scrollbar: Scrollbar::default(),
         bar: ScrollbarStyle::from_theme(theme),
         on_activate: None,
+        on_select: None,
         on_sort: None,
         spring: Spring::snappy(),
     }
@@ -506,6 +511,20 @@ impl TableBuilder {
         F: Fn(usize) + 'static,
     {
         self.on_activate = Some(RowAction::new(f));
+        self
+    }
+
+    /// What runs when **the user** picks a row: a click, also on the row that
+    /// is already selected, or an arrow key. Esc gives `None`. A selection
+    /// made by the application does not come back here.
+    ///
+    /// The second click of a double click only activates, so opening a row
+    /// reports it as selected once.
+    pub fn on_select<F>(mut self, f: F) -> Self
+    where
+        F: Fn(Option<usize>) + 'static,
+    {
+        self.on_select = Some(SelectAction::new(f));
         self
     }
 
@@ -731,12 +750,24 @@ impl TableBuilder {
             }
         }
         if self.header {
+            let around = self.container.corners;
+            let corners = Corners::new(
+                CornerRadii {
+                    bottom_left: 0.0,
+                    bottom_right: 0.0,
+                    ..around.radii
+                },
+                around.style,
+            );
             let title: Vec<View> = columns.iter().map(|k| self.header_cell(k)).collect();
             children.push(
                 Builder::new(TableHeaderProps {
                     columns: columns.clone(),
                     sort,
-                    style: self.header_style,
+                    style: HeaderStyle {
+                        corners,
+                        ..self.header_style
+                    },
                     state: self.state,
                     on_sort: self.on_sort.clone(),
                     spring: self.spring,
@@ -762,6 +793,7 @@ impl TableBuilder {
             style: self.style,
             state: self.state,
             on_activate: self.on_activate.clone(),
+            on_select: self.on_select.clone(),
             bar_inset: if self.scrollbar.is_visible() {
                 self.bar.hit_width()
             } else {

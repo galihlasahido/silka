@@ -377,8 +377,13 @@ mod tests {
                     .next()
                     .unwrap_or_else(|| panic!("{preset:?}: the list background is not drawn"));
                 assert_eq!(background.corners.style, t.radius.style);
-                assert!(background.border_width > 0.0);
-                assert_eq!(background.border_color, t.color.separator);
+                // The border is drawn on its own, above the content.
+                let border = ui.scene().commands().iter().any(|c| {
+                    matches!(c, silka_paint::Command::Quad(q) if q.rect == background.rect
+                        && q.border_width > 0.0
+                        && q.border_color == t.color.separator)
+                });
+                assert!(border, "{preset:?}: the list border is not drawn");
             }
         }
     }

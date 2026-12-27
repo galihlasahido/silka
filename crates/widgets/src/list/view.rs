@@ -35,7 +35,7 @@ use crate::button::MIN_HIT_TARGET;
 use crate::scroll_view::{scroll_view_in, Scrollbar, ScrollbarStyle};
 
 use super::geometry::ListMetrics;
-use super::node::{ListBody, ListRowBox, ListStyle, RowAction};
+use super::node::{ListBody, ListRowBox, ListStyle, RowAction, SelectAction};
 use super::state::ListState;
 
 /// The viewport height assumed **before the first layout**.
@@ -76,6 +76,7 @@ pub struct ListProps {
     pub(super) style: ListStyle,
     pub(super) state: ListState,
     pub(super) on_activate: Option<RowAction>,
+    pub(super) on_select: Option<SelectAction>,
     pub(super) bar_inset: f32,
     pub(super) spring: Spring,
 }
@@ -152,6 +153,7 @@ impl ViewNode for ListProps {
         // rebuilt on every rebuild and captures fresh values (the same pattern
         // as `InteractiveProps`).
         n.on_activate.clone_from(&self.on_activate);
+        n.on_select.clone_from(&self.on_select);
         dirty
     }
 }
@@ -219,6 +221,7 @@ pub struct ListBuilder {
     scrollbar: Scrollbar,
     bar: ScrollbarStyle,
     on_activate: Option<RowAction>,
+    on_select: Option<SelectAction>,
     spring: Spring,
 }
 
@@ -323,6 +326,7 @@ where
         scrollbar: Scrollbar::default(),
         bar: ScrollbarStyle::from_theme(theme),
         on_activate: None,
+        on_select: None,
         spring: Spring::snappy(),
     }
 }
@@ -428,6 +432,20 @@ impl ListBuilder {
         F: Fn(usize) + 'static,
     {
         self.on_activate = Some(RowAction::new(f));
+        self
+    }
+
+    /// What runs when **the user** picks a row: a click, also on the row that
+    /// is already selected, or an arrow key. A selection
+    /// made by the application does not come back here.
+    ///
+    /// The second click of a double click only activates, so opening a row
+    /// reports it as selected once.
+    pub fn on_select<F>(mut self, f: F) -> Self
+    where
+        F: Fn(Option<usize>) + 'static,
+    {
+        self.on_select = Some(SelectAction::new(f));
         self
     }
 
@@ -581,6 +599,7 @@ impl ListBuilder {
             style: self.style,
             state: self.state,
             on_activate: self.on_activate.clone(),
+            on_select: self.on_select.clone(),
             bar_inset: if self.scrollbar.is_visible() {
                 self.bar.hit_width()
             } else {

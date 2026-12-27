@@ -691,7 +691,8 @@ impl TextAreaBody {
                 // Everything else is the **shared** keymap: the very same
                 // function `text_field` runs (`crate::editing`).
                 let caps = EditCaps::new(self.editable());
-                handled = editing::handle_key(&mut self.edit, k, caps);
+                handled = editing::handle_key(&mut self.edit, k, caps)
+                    || editing::handle_clipboard(&mut self.edit, k, caps, false, |_| true);
             }
         }
 

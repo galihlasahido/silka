@@ -110,7 +110,7 @@ use silka_core::tree::{NodeId, RenderNode, RenderTree};
 use crate::scroll_view::{self, ScrollView};
 
 pub use geometry::{ListMetrics, ListRange};
-pub use node::{ListBody, ListRowBox, ListStyle, RowAction};
+pub use node::{ListBody, ListRowBox, ListStyle, RowAction, SelectAction};
 pub use state::{use_list_state, ListScroll, ListState};
 pub use view::{
     list, list_in, ListBuilder, ListProps, ListRowProps, DEFAULT_OVERSCAN, DEFAULT_ROW_EXTENT,

@@ -63,6 +63,7 @@ use silka_text::FontWeight;
 use silka_theme::{Appearance, ControlToken, SpaceToken, Theme};
 
 use crate::fonts::Fonts;
+use crate::icon::{icon, IconName};
 use crate::text::text_in;
 
 /// Minimum size of a control's touch area, in logical points (Apple HIG).
@@ -1133,6 +1134,8 @@ pub struct Button {
     theme: Theme,
     label: String,
     variant: ButtonVariant,
+    icon: Option<IconName>,
+    size: ControlToken,
     state: ButtonState,
     toggled: Option<bool>,
     spring: Spring,
@@ -1268,6 +1271,8 @@ pub fn button_variant_in(
         theme: *theme,
         label: label.into(),
         variant,
+        icon: None,
+        size: ControlToken::Md,
         state: ButtonState::default(),
         toggled: None,
         // `snappy` is the macOS control feel: arrives fast, with almost no
@@ -1280,6 +1285,19 @@ pub fn button_variant_in(
 }
 
 impl Button {
+    /// A symbol before the label. It is decorative: the label names the button.
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// How tall the button is drawn: [`ControlToken::Sm`], `Md` (the default)
+    /// or `Lg`. The area that answers a click stays at least 44pt.
+    pub fn size(mut self, size: ControlToken) -> Self {
+        self.size = size;
+        self
+    }
+
     /// Visual variant.
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
         self.variant = variant;
@@ -1349,30 +1367,39 @@ impl Button {
 impl From<Button> for View {
     fn from(b: Button) -> View {
         let t = b.theme;
-        let style = b.variant.style(&t, b.state);
+        let mut style = b.variant.style(&t, b.state);
+        style.drawn_height = t.drawn_height_of(b.size);
         let text_color = b.variant.foreground(&t, b.state);
 
-        let content = row([text_in(&b.fonts, &b.label)
+        let label = text_in(&b.fonts, &b.label)
             .size(t.typography.body_size)
             .weight(FontWeight::MEDIUM)
             .color(text_color)
             .single_line()
             // The button's name is announced once, by the button node — not twice.
-            .role(AccessRole::Container)])
-        .main(MainAlign::Center)
-        .cross(CrossAlign::Center)
-        // Horizontal padding still comes from the scale; the vertical size is
-        // the control token's job now, so a button lines up with a `text_field`
-        // beside it instead of agreeing with it by coincidence.
-        .padding(Insets::symmetric(t.space(4.0), 0.0));
+            .role(AccessRole::Container);
+        let symbol = b
+            .icon
+            .map(|name| View::from(icon(name).sm().decorative().color_raw(text_color)));
+        let content = row(symbol.into_iter().chain([label.into()]))
+            .spacing(t.space(1.5))
+            .main(MainAlign::Center)
+            .cross(CrossAlign::Center)
+            // Horizontal padding still comes from the scale; the vertical size is
+            // the control token's job now, so a button lines up with a `text_field`
+            // beside it instead of agreeing with it by coincidence.
+            .padding(Insets::symmetric(
+                t.space(if b.size == ControlToken::Sm { 2.5 } else { 4.0 }),
+                0.0,
+            ));
 
         // Two different measurements, on purpose (§KOMPONEN "hit target ≥ 44pt"):
         // `control_of` is what the button *looks* like, `hit_target_of` is what
         // answers a finger. They are allowed to disagree — a 32pt AppKit-sized
         // button still catches a clumsy click — and the text stays centred because
         // the flex container does the aligning rather than arithmetic.
-        let visual_height = t.control_of(ControlToken::Md);
-        let target = t.hit_target_of(ControlToken::Md);
+        let visual_height = t.control_of(b.size);
+        let target = t.hit_target_of(b.size);
         let area_box = constrained(
             BoxConstraints::new(
                 target,
